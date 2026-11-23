@@ -13,7 +13,8 @@ type Config struct {
 
 	// ProxyURL — SOCKS5/HTTP-прокси для работы через Tor или другой
 	// локальный прокси. Пусто — напрямую (норма при системном VPN).
-	ProxyURL string
+	ProxyURL        string
+	SupportUsername string
 
 	Logger   LoggerConfig
 	Database DatabaseConfig
@@ -56,8 +57,9 @@ type FilesConfig struct {
 // Load читает переменные окружения и возвращает готовый Config.
 func Load() *Config {
 	return &Config{
-		TelegramToken: getEnv("TELEGRAM_TOKEN", ""),
-		ProxyURL:      getEnv("PROXY_URL", ""),
+		TelegramToken:   getEnv("TELEGRAM_TOKEN", ""),
+		ProxyURL:        getEnv("PROXY_URL", ""),
+		SupportUsername: getEnv("SUPPORT_USERNAME", ""),
 
 		Logger: LoggerConfig{
 			Environment: getEnv("APP_ENV", "production"),

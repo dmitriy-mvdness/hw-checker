@@ -1,10 +1,4 @@
 // callbacks.go — единый источник callback-данных для inline-кнопок.
-// Хендлеры и клавиатуры используют эти константы вместо литералов:
-// опечатка в одной строке не отключит кнопку тихо.
-//
-// Точные маршруты (например, "main_menu") диспетчеризуются по map в
-// Handler.callbackRoutes; префиксные (например, "subject:5") — по
-// Handler.callbackPrefixRoutes через HasPrefix.
 package keyboard
 
 import "strconv"
@@ -26,24 +20,29 @@ const (
 	CbNews          = "news"
 	CbCancelResume  = "cancel_resume"
 
-	CbIgnore = "ignore" // заглушка для кнопок, которые не должны ничего делать
+	CbIgnore = "ignore"
+
+	// Reg-флоу (анкета «Запрос кода»).
+	CbRegConfirm = "reg_confirm"
+	CbRegCancel  = "reg_cancel"
 )
 
-// Префиксные callback-данные: <prefix><arg>. Handler.dispatch разбирает
-// их через strings.HasPrefix и передаёт аргумент в обработчик.
+// Префиксные callback-данные.
 const (
 	PrefixSubject = "subject:"
 	PrefixTheme   = "theme:"
 	PrefixSupport = "support:"
 	PrefixResume  = "resume:"
+
+	// Reg-флоу.
+	PrefixRegGroupPick = "reg_group_pick:"
+	PrefixRegGroupPage = "reg_group_page:"
 )
 
 // BackCallbackPrefix — префикс callback-данных для кнопки «Назад».
-// Обрабатывается в handleCallback: "back:<target>".
 const BackCallbackPrefix = "back:"
 
 // CallbackSubject — callback-данные кнопки предмета.
-// Теперь включает страницу: "subject:<code>:<page>".
 func CallbackSubject(code int64, page int) string {
 	return PrefixSubject + strconv.FormatInt(code, 10) + ":" + strconv.Itoa(page)
 }
@@ -61,4 +60,14 @@ func CallbackSupportReason(reason string) string {
 // CallbackResume — callback-данные «Продолжить сдачу».
 func CallbackResume(themeCode string) string {
 	return PrefixResume + themeCode
+}
+
+// CallbackRegGroupPick — callback-данные выбора группы в анкете.
+func CallbackRegGroupPick(name string) string {
+	return PrefixRegGroupPick + name
+}
+
+// CallbackRegGroupPage — callback-данные страницы групп.
+func CallbackRegGroupPage(page int) string {
+	return PrefixRegGroupPage + strconv.Itoa(page)
 }

@@ -351,3 +351,92 @@ func TestStates_Get_ExpiredDoesNotDeleteEntry(t *testing.T) {
 	s.mu.RUnlock()
 	assert.True(t, stillThere, "Get не должен удалять записи")
 }
+
+// --- Reg-состояния (анкета «Запрос кода») --------------------------------
+
+func TestStates_WaitRegFirstName(t *testing.T) {
+	s := NewStates()
+	s.WaitRegFirstName(1, 100, "Дмитрий", "dmitry")
+
+	sess := s.Get(1)
+	assert.Equal(t, StateWaitingRegFirstName, sess.State)
+	assert.Equal(t, 100, sess.MessageID)
+	assert.Equal(t, "Дмитрий", sess.RegTgName)
+	assert.Equal(t, "dmitry", sess.RegUsername)
+	assert.Empty(t, sess.RegFirstName)
+
+	assert.True(t, s.IsWaitingReg(1))
+	assert.False(t, s.IsWaitingCode(1))
+	assert.False(t, s.IsWaitingFile(1))
+	assert.False(t, s.IsWaitingSupport(1))
+}
+
+func TestStates_RegFlow_Accumulates(t *testing.T) {
+	s := NewStates()
+
+	s.WaitRegFirstName(1, 100, "TG", "u")
+	s.WaitRegLastName(1, 100, "Дмитрий", "TG", "u")
+	s.WaitRegGroup(1, 100, "Дмитрий", "Иванов", "TG", "u")
+	s.WaitRegConfirm(1, 100, "Дмитрий", "Иванов", "2исип09-23", "TG", "u")
+
+	sess := s.Get(1)
+	assert.Equal(t, StateWaitingRegConfirm, sess.State)
+	assert.Equal(t, "Дмитрий", sess.RegFirstName)
+	assert.Equal(t, "Иванов", sess.RegLastName)
+	assert.Equal(t, "2исип09-23", sess.RegGroup)
+	assert.Equal(t, "TG", sess.RegTgName)
+	assert.Equal(t, "u", sess.RegUsername)
+}
+
+func TestStates_TakeRegStep_Matches(t *testing.T) {
+	s := NewStates()
+	s.WaitRegFirstName(1, 100, "TG", "u")
+
+	sess, ok := s.TakeRegStep(1, StateWaitingRegFirstName)
+	require.True(t, ok)
+	assert.Equal(t, "TG", sess.RegTgName)
+
+	// Второй Take — состояние уже удалено.
+	_, ok = s.TakeRegStep(1, StateWaitingRegFirstName)
+	assert.False(t, ok)
+}
+
+func TestStates_TakeRegStep_WrongState(t *testing.T) {
+	s := NewStates()
+	s.WaitRegFirstName(1, 100, "TG", "u")
+
+	_, ok := s.TakeRegStep(1, StateWaitingRegLastName)
+	assert.False(t, ok)
+
+	// Состояние не тронуто.
+	assert.True(t, s.IsWaitingReg(1))
+}
+
+func TestStates_IsWaitingReg_Bounds(t *testing.T) {
+	s := NewStates()
+
+	// Ни одно обычное состояние не попадает в диапазон.
+	s.WaitCode(1, 1)
+	assert.False(t, s.IsWaitingReg(1))
+	s.WaitFile(1, "t", 1)
+	assert.False(t, s.IsWaitingReg(1))
+	s.WaitSupport(1, "bug", 1)
+	assert.False(t, s.IsWaitingReg(1))
+}
+
+func TestStates_RegHasNoTTL(t *testing.T) {
+	s, now := newStatesWithClock(t)
+	s.WaitRegFirstName(1, 100, "TG", "u")
+
+	*now = now.Add(2 * time.Hour)
+
+	assert.True(t, s.IsWaitingReg(1))
+	assert.Equal(t, StateWaitingRegFirstName, s.Get(1).State)
+}
+
+func TestStates_Clear_ClearsReg(t *testing.T) {
+	s := NewStates()
+	s.WaitRegGroup(1, 100, "Д", "И", "TG", "u")
+	s.Clear(1)
+	assert.False(t, s.IsWaitingReg(1))
+}

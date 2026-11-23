@@ -1,7 +1,8 @@
 // Package session хранит состояние пользователей в памяти: кто сейчас
-// вводит персональный код, кто ждёт файл для сдачи ДЗ. Состояние живёт
-// только в памяти: после перезапуска бота режимы сбрасываются, а аккаунт
-// лежит в storage.db, файлы — на диске.
+// вводит персональный код, кто ждёт файл для сдачи ДЗ, кто заполняет
+// анкету для запроса кода. Состояние живёт только в памяти: после
+// перезапуска бота режимы сбрасываются, а аккаунт лежит в storage.db,
+// файлы — на диске.
 package session
 
 import (
@@ -14,9 +15,9 @@ import (
 // вернулся — и не должен натыкаться на «пришли файл» посреди другого
 // сценария. Отсчёт с момента клика по теме.
 //
-// TTL применяется только к StateWaitingFile. Для StateWaitingCode и
-// StateWaitingSupport он был бы регрессией: юзер может вернуться к
-// вводу кода или к написанию обращения через час, и состояние должно
+// TTL применяется только к StateWaitingFile. Для StateWaitingCode,
+// StateWaitingSupport и reg-состояний он был бы регрессией: юзер может
+// вернуться к вводу кода или к анкете через час, и состояние должно
 // его дождаться.
 const fileWaitTTL = 30 * time.Minute
 
@@ -31,11 +32,18 @@ type State int
 
 // Режимы пользователя. Порядок важен для iota: StateNone — нулевое
 // значение, поэтому отсутствие записи трактуется как «обычный режим».
+//
+// Reg-состояния идут подряд: IsWaitingReg проверяет диапазон.
 const (
 	StateNone State = iota
 	StateWaitingCode
 	StateWaitingFile
 	StateWaitingSupport
+
+	StateWaitingRegFirstName
+	StateWaitingRegLastName
+	StateWaitingRegGroup
+	StateWaitingRegConfirm
 )
 
 // Session описывает текущее состояние пользователя.
@@ -49,33 +57,29 @@ type Session struct {
 	ThemeCode     string // код темы (только StateWaitingFile)
 	SupportReason string // код причины (только StateWaitingSupport)
 
+	// Reg* — накопленные данные анкеты «Запрос кода». Заполняются по
+	// шагам: FirstName → LastName → Group → Confirm. На Confirm все
+	// четыре заполнены, Tg* — с момента старта анкеты.
+	RegFirstName string
+	RegLastName  string
+	RegGroup     string
+	RegTgName    string
+	RegUsername  string
+
 	// updatedAt — момент последней установки состояния. Используется
-	// только для TTL режима ожидания файла: если сессия ждёт файл
-	// дольше fileWaitTTL, она считается протухшей и не отдаётся наружу.
+	// только для TTL режима ожидания файла.
 	updatedAt time.Time
 }
 
-// lastThemeEntry — «последняя открытая тема» пользователя. Нужна, чтобы
-// при файле вне контекста предложить вернуться к сдаче. Не путать с
-// Session: Session — активный режим, lastTheme — память о намерении.
+// lastThemeEntry — «последняя открытая тема» пользователя.
 type lastThemeEntry struct {
-	code  string
-	setAt time.Time
-
-	// msgID — сообщение с экраном темы. Когда WaitingFile протухает,
-	// мы редактируем именно это сообщение в «Продолжить сдачу?», а не
-	// шлём новое — чтобы в чате не копились экраны.
-	msgID int
-
-	// hintShown — true, если экран уже превращён в «Продолжить сдачу?».
-	// Защита от повторного редактирования при серии файлов подряд.
-	// Сбрасывается в false при RememberTheme — например, когда юзер
-	// нажал «Продолжить» и цикл может повториться.
+	code      string
+	setAt     time.Time
+	msgID     int
 	hintShown bool
 }
 
 // States — потокобезопасное хранилище состояний по ID пользователя.
-// Telegram-апдейты обрабатываются параллельно, поэтому нужен RWMutex.
 type States struct {
 	mu         sync.RWMutex
 	m          map[int64]Session
@@ -95,7 +99,7 @@ func NewStates() *States {
 }
 
 // newStatesWithClockFn создаёт States с подменяемыми часами. Нужен
-// только тестам: в продакшене время идёт через time.Now.
+// только тестам.
 func newStatesWithClockFn(now func() time.Time) *States {
 	return &States{
 		m:          make(map[int64]Session),
@@ -105,12 +109,7 @@ func newStatesWithClockFn(now func() time.Time) *States {
 }
 
 // Get возвращает сессию пользователя. Если записи нет — нулевое значение.
-// Если сессия ждёт файл и протухла — тоже нулевое: вызывающий код
-// (IsWaitingFile, TakeFile) трактует это как «юзер не в режиме».
-//
-// Запись при этом не удаляется — она перезапишется при следующем Wait*
-// либо будет удалена Clear/Take*. Ленивая чистка: не хотим брать Lock
-// на горячем пути Get ради удаления одной записи.
+// Если сессия ждёт файл и протухла — тоже нулевое.
 func (s *States) Get(userID int64) Session {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -135,6 +134,13 @@ func (s *States) IsWaitingFile(userID int64) bool {
 // IsWaitingSupport сообщает, ждёт ли бот обращение в поддержку.
 func (s *States) IsWaitingSupport(userID int64) bool {
 	return s.Get(userID).State == StateWaitingSupport
+}
+
+// IsWaitingReg сообщает, находится ли пользователь в анкете «Запрос кода»
+// на любом из шагов (FirstName..Confirm).
+func (s *States) IsWaitingReg(userID int64) bool {
+	st := s.Get(userID).State
+	return st >= StateWaitingRegFirstName && st <= StateWaitingRegConfirm
 }
 
 // WaitCode переводит пользователя в режим ввода кода.
@@ -173,15 +179,81 @@ func (s *States) WaitSupport(userID int64, reason string, messageID int) {
 	}
 }
 
+// WaitRegFirstName — шаг 1/4: ждём имя.
+func (s *States) WaitRegFirstName(userID int64, messageID int, tgName, username string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.m[userID] = Session{
+		State:       StateWaitingRegFirstName,
+		MessageID:   messageID,
+		RegTgName:   tgName,
+		RegUsername: username,
+		updatedAt:   s.now(),
+	}
+}
+
+// WaitRegLastName — шаг 2/4: ждём фамилию, имя уже есть.
+func (s *States) WaitRegLastName(userID int64, messageID int, firstName, tgName, username string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.m[userID] = Session{
+		State:        StateWaitingRegLastName,
+		MessageID:    messageID,
+		RegFirstName: firstName,
+		RegTgName:    tgName,
+		RegUsername:  username,
+		updatedAt:    s.now(),
+	}
+}
+
+// WaitRegGroup — шаг 3/4: выбор группы кнопками.
+func (s *States) WaitRegGroup(userID int64, messageID int, firstName, lastName, tgName, username string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.m[userID] = Session{
+		State:        StateWaitingRegGroup,
+		MessageID:    messageID,
+		RegFirstName: firstName,
+		RegLastName:  lastName,
+		RegTgName:    tgName,
+		RegUsername:  username,
+		updatedAt:    s.now(),
+	}
+}
+
+// WaitRegConfirm — шаг 4/4: сводка и Да/Отмена.
+func (s *States) WaitRegConfirm(userID int64, messageID int, firstName, lastName, group, tgName, username string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.m[userID] = Session{
+		State:        StateWaitingRegConfirm,
+		MessageID:    messageID,
+		RegFirstName: firstName,
+		RegLastName:  lastName,
+		RegGroup:     group,
+		RegTgName:    tgName,
+		RegUsername:  username,
+		updatedAt:    s.now(),
+	}
+}
+
+// TakeRegStep атомарно забирает сессию, если её State совпадает с
+// expected. Возвращает (Session, true) только одному вызову; остальные
+// получают (Session{}, false). Защита от двойной обработки (юзер дважды
+// кликнул «Отправить», старый callback после смены шага и т.п.).
+func (s *States) TakeRegStep(userID int64, expected State) (Session, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	sess, ok := s.m[userID]
+	if !ok || sess.State != expected {
+		return Session{}, false
+	}
+	delete(s.m, userID)
+	return sess, true
+}
+
 // TakeFile атомарно забирает сессию, если пользователь ждёт файл.
-// Возвращает (Session, true) только одному вызову; остальные получают
-// (Session{}, false). Нужно, чтобы альбом из нескольких файлов не
-// расходовал попытки: первый апдейт забирает сессию, остальные — нет.
-//
-// Протухшую сессию не отдаём и стираем — иначе файл, присланный после
-// TTL, обработается как валидная сдача на давно забытую тему. lastTheme
-// при этом НЕ трогаем: именно в этот момент подсказка «продолжить
-// сдачу?» становится актуальной.
 func (s *States) TakeFile(userID int64) (Session, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -190,18 +262,15 @@ func (s *States) TakeFile(userID int64) (Session, bool) {
 	if !ok || sess.State != StateWaitingFile {
 		return Session{}, false
 	}
-
 	if s.now().Sub(sess.updatedAt) > fileWaitTTL {
 		delete(s.m, userID)
 		return Session{}, false
 	}
-
 	delete(s.m, userID)
 	return sess, true
 }
 
-// TakeSupport атомарно забирает сессию поддержки. Возвращает true
-// только одному вызову — защита от повторной обработки.
+// TakeSupport атомарно забирает сессию поддержки.
 func (s *States) TakeSupport(userID int64) (Session, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -214,9 +283,7 @@ func (s *States) TakeSupport(userID int64) (Session, bool) {
 	return sess, true
 }
 
-// Clear выводит пользователя из любого режима (кнопка «Назад»,
-// успешный вход, смена экрана). Также забывает «последнюю открытую
-// тему»: юзер сам вышел из контекста, напоминать не о чем.
+// Clear выводит пользователя из любого режима и забывает последнюю тему.
 func (s *States) Clear(userID int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -225,9 +292,6 @@ func (s *States) Clear(userID int64) {
 }
 
 // RememberTheme запоминает тему, которую юзер только что открыл.
-// Вызывается из cbTheme вместе с WaitFile. При повторном клике по
-// другой теме — перезаписывается, hintShown сбрасывается в false
-// (экран снова показывает тему, а не подсказку).
 func (s *States) RememberTheme(userID int64, code string, msgID int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -239,9 +303,6 @@ func (s *States) RememberTheme(userID int64, code string, msgID int) {
 }
 
 // LastTheme возвращает последнюю открытую тему, если она свежая.
-// Второе значение — ID сообщения с экраном темы (для редактирования
-// в подсказку). Третье — показана ли уже подсказка. Четвёртое — ok:
-// false, если темы нет или она старше lastThemeTTL.
 func (s *States) LastTheme(userID int64) (code string, msgID int, hintShown bool, ok bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -256,9 +317,7 @@ func (s *States) LastTheme(userID int64) (code string, msgID int, hintShown bool
 	return e.code, e.msgID, e.hintShown, true
 }
 
-// MarkThemeHintShown помечает, что экран темы превращён в подсказку
-// «Продолжить сдачу?». Защита от повторной обработки при серии файлов
-// подряд: второй файл уже не редактирует сообщение, а просто удаляется.
+// MarkThemeHintShown помечает, что экран темы превращён в подсказку.
 func (s *States) MarkThemeHintShown(userID int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -270,8 +329,7 @@ func (s *States) MarkThemeHintShown(userID int64) {
 	s.lastThemes[userID] = e
 }
 
-// ClearLastTheme забывает «последнюю открытую тему». Вызывается при
-// явном отказе юзера (кнопка «Отмена») и после успешной сдачи.
+// ClearLastTheme забывает «последнюю открытую тему».
 func (s *States) ClearLastTheme(userID int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/dmitriy-mvdness/hw-checker/internal/config"
 	"github.com/dmitriy-mvdness/hw-checker/internal/keyboard"
 	"github.com/dmitriy-mvdness/hw-checker/internal/service"
 	"github.com/dmitriy-mvdness/hw-checker/internal/session"
@@ -28,6 +29,7 @@ type Handler struct {
 	states     *session.States
 	log        *zap.Logger
 	httpClient *http.Client
+	cfg        *config.Config
 
 	callbackRoutes       map[string]callbackHandlerFunc
 	callbackPrefixRoutes []prefixRoute
@@ -40,12 +42,13 @@ type Handler struct {
 }
 
 // New создаёт Handler и заполняет таблицу callback-маршрутов.
-func New(svc *service.Service, states *session.States, log *zap.Logger, httpClient *http.Client) *Handler {
+func New(svc *service.Service, states *session.States, log *zap.Logger, httpClient *http.Client, cfg *config.Config) *Handler {
 	h := &Handler{
 		svc:        svc,
 		states:     states,
 		log:        log,
 		httpClient: httpClient,
+		cfg:        cfg,
 	}
 
 	h.callbackRoutes = map[string]callbackHandlerFunc{
@@ -64,6 +67,10 @@ func New(svc *service.Service, states *session.States, log *zap.Logger, httpClie
 		keyboard.CbNews:          h.cbNews,
 		keyboard.CbCancelResume:  h.cbCancelResume,
 
+		// Reg-флоу.
+		keyboard.CbRegConfirm: h.cbRegConfirm,
+		keyboard.CbRegCancel:  h.cbRegCancel,
+
 		// Заглушка для кнопок-индикаторов
 		keyboard.CbIgnore: func(ctx context.Context, b *bot.Bot, userID, chatID int64, messageID int) error {
 			return nil
@@ -75,6 +82,10 @@ func New(svc *service.Service, states *session.States, log *zap.Logger, httpClie
 		{keyboard.PrefixTheme, h.cbTheme},
 		{keyboard.PrefixSupport, h.cbSupportReason},
 		{keyboard.PrefixResume, h.cbTheme},
+
+		// Reg-флоу.
+		{keyboard.PrefixRegGroupPick, h.cbRegGroupPick},
+		{keyboard.PrefixRegGroupPage, h.cbRegGroupPage},
 	}
 
 	return h

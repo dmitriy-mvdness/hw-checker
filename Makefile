@@ -23,6 +23,7 @@ endif
 TEST_PKGS = \
 	./internal/config/... \
 	./internal/database/... \
+	./internal/identity/... \
 	./internal/network/... \
 	./internal/ratelimit/... \
 	./internal/repository/... \

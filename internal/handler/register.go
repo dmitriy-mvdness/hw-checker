@@ -91,6 +91,12 @@ func (h *Handler) handleUpdate(
 
 	text := update.Message.Text
 	if text != "" {
+		// Reg-анкета — раньше всех остальных текстовых режимов, но
+		// после команд не проверяем: в анкете команды не работают.
+		if h.states.IsWaitingReg(userID) && !h.isCommand(text) {
+			h.handleRegText(ctx, b, update)
+			return
+		}
 		if h.states.IsWaitingCode(userID) {
 			h.handleCodeInput(ctx, b, update)
 			return

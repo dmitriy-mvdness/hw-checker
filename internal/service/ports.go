@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/dmitriy-mvdness/hw-checker/internal/domain"
+	"github.com/dmitriy-mvdness/hw-checker/internal/identity"
 )
 
 // AccountRepository — доступ к аккаунтам в storage.db.
@@ -32,7 +33,6 @@ type HomeworkRepository interface {
 }
 
 // LegacySubmissionRepository — исторические сдачи из старого бота.
-// Живут в snapshot.db, поэтому открыты read-only; пишем туда не мы.
 type LegacySubmissionRepository interface {
 	SubmittedThemeCodes(ctx context.Context, personalCode string, themeCodes []string) (map[string]bool, error)
 }
@@ -51,7 +51,7 @@ type FileStorage interface {
 	Remove(relPath string) error
 
 	LoginRequestExists(telegramID int64) (bool, error)
-	SaveLoginRequest(telegramID int64, name, username, link string) (string, error)
+	SaveLoginRequest(telegramID int64, score int, content string) (string, error)
 	RemoveLoginRequest(telegramID int64) error
 
 	SaveSupportText(req domain.SupportRequest) (string, error)
@@ -70,9 +70,17 @@ type NewsRepository interface {
 }
 
 // LoginLimiter — ограничитель частоты попыток входа по пользователю.
-// Реализация — internal/ratelimit
 type LoginLimiter interface {
 	Allow(userID int64) bool
 	RetryAfter(userID int64) time.Duration
 	Reset(userID int64)
+}
+
+// IdentityIndex — in-memory индекс студентов для верификации при
+// запросе кода. Реализация — internal/identity.
+type IdentityIndex interface {
+	Find(firstName, lastName, group string) identity.Match
+	Groups() []string
+	StreamForGroup(group string) string
+	Len() int
 }

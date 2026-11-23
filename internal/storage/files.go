@@ -1,10 +1,5 @@
 // Package storage отвечает за файловое хранилище сдач: раскладку по
 // папкам, безопасные имена и атомарную запись через temp + rename.
-//
-// Всё состояние хранится на диске: ни один метод не держит данные в
-// памяти между вызовами. Это важно для сценария «бот запускается раз
-// в день» — после перезапуска все файлы и заявки остаются на месте,
-// TTL считается от даты файла, а не от времени жизни процесса.
 package storage
 
 import (
@@ -18,45 +13,21 @@ import (
 )
 
 // loginRequestTTL — сколько заявка на код считается активной.
-//
-// Фактически это «как часто студент может напомнить о себе админу».
-// 30 дней — компромисс: защищает от случайного спама кнопкой, но не
-// запирает студента навсегда, если первая заявка потерялась.
 const loginRequestTTL = 30 * 24 * time.Hour
 
-// Files раскладывает сдачи по диску:
-//
-//	<base>/homework/<Группа>/<Код_темы Название>/<ts>_v<N>_<Имя>_<Код>.<ext>
-//
-// Все методы потокобезопасны на уровне ФС: атомарная запись через
-// temp + rename, идемпотентные удаления. Внутреннего мьютекса нет —
-// конкурентные вызовы для одного и того же пути редки и не ломают
-// раскладку (последний rename побеждает).
+// Files раскладывает сдачи по диску.
 type Files struct {
 	base string
 
-	// now подменяется в тестах, чтобы не ждать реальный loginRequestTTL
-	// (30 дней) и не зависеть от точности системных часов. В продакшене
-	// это time.Now; менять его в обход NewFiles не нужно.
 	now func() time.Time
 }
 
 // NewFiles создаёт файловое хранилище с указанной корневой папкой.
-// Папка не создаётся здесь: это сделает первый Save* при необходимости.
 func NewFiles(base string) *Files {
 	return &Files{base: base, now: time.Now}
 }
 
 // SaveHomework сохраняет файл сдачи и возвращает путь относительно base.
-// Пишет через временный файл: при сбое результат не остаётся на диске.
-//
-// Имя файла: <ts>_v<N>_<Имя>_<Код>.<ext>. Компоненты прогоняются через
-// sanitize — имена из 1С могут содержать символы, недопустимые в путях
-// Windows.
-//
-// Ошибки: файл без расширения, ошибка создания папки/временного файла,
-// ошибка записи/синхронизации/переименования. В любом случае на диске
-// не остаётся частично записанного результата.
 func (f *Files) SaveHomework(
 	student domain.Student,
 	theme domain.Theme,
@@ -123,12 +94,7 @@ func (f *Files) SaveHomework(
 	return relPath, nil
 }
 
-// Remove удаляет файл по относительному пути. Используется, если запись
-// в БД не удалась после успешного сохранения файла.
-//
-// Пустой путь — no-op: так удобно писать best-effort вызовы в сервисе,
-// не проверяя предварительно relPath. Несуществующий файл — ошибка
-// (os.Remove); вызывающий решает, критично ли это.
+// Remove удаляет файл по относительному пути.
 func (f *Files) Remove(relPath string) error {
 	if relPath == "" {
 		return nil
@@ -136,18 +102,6 @@ func (f *Files) Remove(relPath string) error {
 	return os.Remove(filepath.Join(f.base, relPath))
 }
 
-// sanitize очищает имя от символов, недопустимых в путях Windows,
-// и подрезает длину, чтобы путь не стал слишком длинным.
-//
-// Заменяет \ / : * ? " < > | на _. Обрезает до 60 байт (не рун) —
-// для кириллицы это может разрезать многобайтовый символ, но имена
-// групп/студентов из 1С такой длины практически не встречаются.
-//
-// Квирк (зафиксирован тестом TestSanitize): TrimSpace идёт до Trim("."),
-// поэтому «. name .» превращается в « name » — точки уходят, пробелы
-// остаются. На Windows такие имена обрубаются ФС, и relPath может
-// разойтись с реальным файлом. В нашем сценарии не критично, но
-// помните об этом, если будете менять порядок.
 func sanitize(s string) string {
 	if s == "" {
 		return ""
@@ -167,21 +121,23 @@ func sanitize(s string) string {
 	return s
 }
 
+// loginFileMatches сообщает, является ли имя файла заявкой пользователя.
+// Поддерживает два формата:
+//   - новый: <score>-3_tg<ID>.txt (префикс со score);
+//   - старый: tg<ID>.txt (без префикса, обратная совместимость).
+//
+// Строгий суффикс _tg<ID>.txt отсекает ложные совпадения вроде xtg123.txt.
+func loginFileMatches(name string, telegramID int64) bool {
+	suffix := fmt.Sprintf("tg%d.txt", telegramID)
+	if name == suffix {
+		return true
+	}
+	return strings.HasSuffix(name, "_"+suffix)
+}
+
 // LoginRequestExists — есть ли у пользователя АКТИВНЫЙ запрос кода.
-//
-// Активным считается файл не старше loginRequestTTL. Старые заявки
-// игнорируются: студент должен иметь возможность запросить код
-// повторно, если первая заявка потерялась (админ не отправил код,
-// письмо не дошло, код забыт).
-//
-// Проверка двойная:
-//   - по дате папки (быстро, без Stat): если папка старше cutoff —
-//     пропускаем целиком, файла там быть не может;
-//   - по mtime самого файла: защита от ручных манипуляций, когда
-//     папка называется сегодняшней датой, а файл внутри старый.
-//
-// Рестарт бота на результат не влияет: и дата папки, и mtime — это
-// метки на диске, а cutoff считается от реального системного времени.
+// Проверка по папке-дате и mtime — как раньше, формат файла теперь
+// может быть <score>-3_tg<ID>.txt или старый tg<ID>.txt.
 func (f *Files) LoginRequestExists(telegramID int64) (bool, error) {
 	loginDir := filepath.Join(f.base, "support", "login")
 	dates, err := os.ReadDir(loginDir)
@@ -192,69 +148,69 @@ func (f *Files) LoginRequestExists(telegramID int64) (bool, error) {
 		return false, fmt.Errorf("read login dir: %w", err)
 	}
 
-	filename := fmt.Sprintf("tg%d.txt", telegramID)
 	cutoff := f.now().Add(-loginRequestTTL)
 
 	for _, d := range dates {
 		if !d.IsDir() {
 			continue
 		}
-
-		// Папка названа по дате в формате 2006-01-02. Если она старше
-		// cutoff — пропускаем, не читая содержимое: файла там быть не может.
 		dirDate, perr := time.Parse("2006-01-02", d.Name())
 		if perr != nil || dirDate.Before(cutoff) {
 			continue
 		}
 
-		path := filepath.Join(loginDir, d.Name(), filename)
-		info, serr := os.Stat(path)
-		if serr != nil {
+		dateDir := filepath.Join(loginDir, d.Name())
+		entries, eerr := os.ReadDir(dateDir)
+		if eerr != nil {
 			continue
 		}
-		// Дополнительная проверка по mtime: дата папки могла совпасть
-		// с «сегодня», но файл внутри — старый (перенесли руками).
-		if info.ModTime().Before(cutoff) {
-			continue
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			if !loginFileMatches(e.Name(), telegramID) {
+				continue
+			}
+			info, serr := e.Info()
+			if serr != nil {
+				continue
+			}
+			if info.ModTime().Before(cutoff) {
+				continue
+			}
+			return true, nil
 		}
-		return true, nil
 	}
 	return false, nil
 }
 
-// SaveLoginRequest сохраняет запрос кода:
+// SaveLoginRequest сохраняет заявку на код:
 //
-//	support/login/<YYYY-MM-DD>/tg<ID>.txt
+//	support/login/<YYYY-MM-DD>/<score>-3_tg<ID>.txt
 //
-// Дата — папка, чтобы админу было удобно смотреть запросы «за сегодня».
+// score — 1, 2 или 3 (результат верификации). score определяет имя
+// файла — препод сразу видит приоритет. content — готовый текст,
+// собирает сервис (он знает про domain и identity).
+//
 // Один пользователь — один активный файл: антиспам не даёт создать
-// второй, пока не истёк loginRequestTTL. Старые файлы (из прошлых окон
-// TTL) копятся в своих датовых папках — их уберёт RemoveLoginRequest
-// при успешном входе. Если это станет проблемой (много папок), добавьте
-// Cleanup, который вызывается при старте бота.
-func (f *Files) SaveLoginRequest(telegramID int64, name, username, link string) (string, error) {
+// второй, пока не истёк loginRequestTTL.
+func (f *Files) SaveLoginRequest(telegramID int64, score int, content string) (string, error) {
+	if score < 1 || score > 3 {
+		score = 1
+	}
 	date := f.now().Format("2006-01-02")
 	relDir := filepath.Join("support", "login", date)
-	relPath := filepath.Join(relDir, fmt.Sprintf("tg%d.txt", telegramID))
+	relPath := filepath.Join(relDir, fmt.Sprintf("%d-3_tg%d.txt", score, telegramID))
 	absPath := filepath.Join(f.base, relPath)
 
-	content := buildLoginText(name, username, link, f.now())
 	if err := writeAtomic(absPath, []byte(content)); err != nil {
 		return "", err
 	}
 	return relPath, nil
 }
 
-// RemoveLoginRequest удаляет запрос кода во всех датовых папках.
-//
-// Идемпотентна: если файла нет — ничего не делает. Вызывается после
-// успешного входа, чтобы у админа не осталось висящей заявки.
-//
-// Best-effort по своей природе: ошибка os.Remove для одной папки не
-// прерывает обход остальных, а общая ошибка не возвращается. Это
-// осознанно: заявка — вспомогательный артефакт, её неудаление не должно
-// ломать вход в аккаунт. Если когда-нибудь понадобится строгий режим —
-// добавьте накопление ошибок через errors.Join.
+// RemoveLoginRequest удаляет заявку кода во всех датовых папках.
+// Поддерживает новый и старый формат имён. Идемпотентна.
 func (f *Files) RemoveLoginRequest(telegramID int64) error {
 	loginDir := filepath.Join(f.base, "support", "login")
 	dates, err := os.ReadDir(loginDir)
@@ -265,18 +221,22 @@ func (f *Files) RemoveLoginRequest(telegramID int64) error {
 		return fmt.Errorf("read login dir: %w", err)
 	}
 
-	filename := fmt.Sprintf("tg%d.txt", telegramID)
 	for _, d := range dates {
 		if !d.IsDir() {
 			continue
 		}
 		dateDir := filepath.Join(loginDir, d.Name())
-		filePath := filepath.Join(dateDir, filename)
-		if err := os.Remove(filePath); err != nil {
+		entries, eerr := os.ReadDir(dateDir)
+		if eerr != nil {
 			continue
 		}
-		// Если датовая папка опустела — убираем её, чтобы support/login/
-		// не зарастал пустыми днями.
+		for _, e := range entries {
+			if e.IsDir() || !loginFileMatches(e.Name(), telegramID) {
+				continue
+			}
+			_ = os.Remove(filepath.Join(dateDir, e.Name()))
+		}
+		// Если датовая папка опустела — убираем её.
 		if remaining, _ := os.ReadDir(dateDir); len(remaining) == 0 {
 			_ = os.Remove(dateDir)
 		}
@@ -284,12 +244,7 @@ func (f *Files) RemoveLoginRequest(telegramID int64) error {
 	return nil
 }
 
-// SaveSupportText сохраняет текстовое обращение:
-//
-//	support/<reason>/<ts>_tg<ID>/info.txt
-//
-// Верхняя папка — код причины, внутри — папка обращения с info.txt.
-// Возвращает путь к info.txt относительно base (используется в логах).
+// SaveSupportText сохраняет текстовое обращение.
 func (f *Files) SaveSupportText(req domain.SupportRequest) (string, error) {
 	ts := f.now().Format("2006-01-02_15-04-05")
 	relDir := filepath.Join("support", req.Reason,
@@ -303,21 +258,7 @@ func (f *Files) SaveSupportText(req domain.SupportRequest) (string, error) {
 	return filepath.Join(relDir, "info.txt"), nil
 }
 
-// SaveSupportFile сохраняет файл-обращение:
-//
-//	support/<reason>/<ts>_tg<ID>/
-//	├── info.txt
-//	└── <original file>
-//
-// Расширение в имени нормализуется к нижнему регистру, но срезается
-// по оригиналу — TrimSuffix регистрозависимый. Иначе "Report.PDF"
-// превратился бы в "Report.PDF.pdf".
-//
-// filepath.Base отсекает path traversal: "../etc/passwd.txt" станет
-// "passwd.txt" и ляжет в папку обращения, а не выше base. Это важно,
-// потому что originalName приходит из Telegram и может быть чем угодно.
-//
-// Возвращает путь к info.txt относительно base, не к вложению.
+// SaveSupportFile сохраняет файл-обращение.
 func (f *Files) SaveSupportFile(req domain.SupportRequest, originalName string, data []byte) (string, error) {
 	ts := f.now().Format("2006-01-02_15-04-05")
 
@@ -347,12 +288,6 @@ func (f *Files) SaveSupportFile(req domain.SupportRequest, originalName string, 
 }
 
 // writeAtomic пишет файл через временный с последующим rename.
-//
-// Гарантии: при ошибке на любом шаге временный файл удаляется, целевой
-// не появляется. Rename в пределах одной ФС атомарен — читатель увидит
-// либо старый файл, либо новый, но не частично записанный.
-//
-// Папка создаётся здесь же (MkdirAll), чтобы вызывающий не думал о ней.
 func writeAtomic(absPath string, data []byte) error {
 	dir := filepath.Dir(absPath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -386,67 +321,63 @@ func writeAtomic(absPath string, data []byte) error {
 	return nil
 }
 
-// buildLoginText собирает info.txt для запроса кода.
-//
-// now передаётся явно, а не берётся из time.Now: вызывающий код (и
-// тесты) контролирует время, а формат даты в файле совпадает с тем,
-// что используется в имени папки. Если бы здесь стоял time.Now, при
-// подмене f.now в тестах дата в файле и в пути разъезжалась.
-func buildLoginText(name, username, link string, now time.Time) string {
-	var b strings.Builder
-	b.WriteString("Причина: Запрос кода\n")
-	b.WriteString("Дата: " + now.Format("2006-01-02 15:04:05") + "\n\n")
-	b.WriteString("Telegram:\n")
-	if name != "" {
-		b.WriteString("  Имя: " + name + "\n")
-	}
-	if username != "" {
-		b.WriteString("  Username: @" + username + "\n")
-	} else {
-		b.WriteString("  Username: (не задан)\n")
-	}
-	b.WriteString("  Ссылка: " + link + "\n")
-	return b.String()
-}
-
 // buildSupportText собирает info.txt для обращения в поддержку.
-// attached — имя вложения, если оно есть (для SaveSupportText — пусто).
 //
-// now передаётся явно по той же причине, что и в buildLoginText:
-// вызывающий контролирует время, формат совпадает с тем, что в пути.
+// Писалось с расчётом на анализатор writestring: литералы и переменные
+// идут раздельными WriteString, чтобы не триггерить "Inefficient string
+// concatenation". По смыслу то же самое.
 func buildSupportText(req domain.SupportRequest, attached string, now time.Time) string {
 	var b strings.Builder
-	b.WriteString("Причина: " + domain.SupportReasonTitle(req.Reason) + "\n")
-	b.WriteString("Дата: " + now.Format("2006-01-02 15:04:05") + "\n\n")
+
+	b.WriteString("Причина: ")
+	b.WriteString(domain.SupportReasonTitle(req.Reason))
+	b.WriteString("\nДата: ")
+	b.WriteString(now.Format("2006-01-02 15:04:05"))
+	b.WriteString("\n\n")
 
 	if req.StudentName != "" {
 		b.WriteString("Студент:\n")
-		b.WriteString("  Имя: " + req.StudentName + "\n")
+		b.WriteString("  Имя: ")
+		b.WriteString(req.StudentName)
+		b.WriteString("\n")
 		if req.GroupName != "" {
-			b.WriteString("  Группа: " + req.GroupName + "\n")
+			b.WriteString("  Группа: ")
+			b.WriteString(req.GroupName)
+			b.WriteString("\n")
 		}
 		if req.StreamName != "" {
-			b.WriteString("  Поток: " + req.StreamName + "\n")
+			b.WriteString("  Поток: ")
+			b.WriteString(req.StreamName)
+			b.WriteString("\n")
 		}
 		b.WriteString("\n")
 	}
 
 	b.WriteString("Telegram:\n")
 	if req.TelegramName != "" {
-		b.WriteString("  Имя: " + req.TelegramName + "\n")
+		b.WriteString("  Имя: ")
+		b.WriteString(req.TelegramName)
+		b.WriteString("\n")
 	}
 	b.WriteString(fmt.Sprintf("  ID: %d\n", req.TelegramID))
 	if req.Username != "" {
-		b.WriteString("  Username: @" + req.Username + "\n")
+		b.WriteString("  Username: @")
+		b.WriteString(req.Username)
+		b.WriteString("\n")
 	}
-	b.WriteString("  Ссылка: " + req.Link + "\n\n")
+	b.WriteString("  Ссылка: ")
+	b.WriteString(req.Link)
+	b.WriteString("\n\n")
 
 	if req.Text != "" {
 		b.WriteString("Текст обращения:\n")
-		b.WriteString(req.Text + "\n")
+		b.WriteString(req.Text)
+		b.WriteString("\n")
 	}
 	if attached != "" {
-		b.WriteString("Вложение: " + attached + "\n")
+		b.WriteString("Вложение: ")
+		b.WriteString(attached)
+		b.WriteString("\n")
 	}
 	return b.String()
 }

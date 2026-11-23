@@ -1,6 +1,6 @@
 // Package service содержит бизнес-логику бота: вход по коду, сдача ДЗ,
-// обращения в поддержку, синхронизация новостей. Сервис работает через
-// интерфейсы репозиториев и файлового хранилища.
+// обращения в поддержку, синхронизация новостей, верификация при
+// запросе кода. Сервис работает через интерфейсы репозиториев.
 package service
 
 import (
@@ -15,6 +15,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/dmitriy-mvdness/hw-checker/internal/domain"
+	"github.com/dmitriy-mvdness/hw-checker/internal/identity"
 )
 
 // maxCodeLen отсекает заведомо неверный ввод, не обращаясь к базе.
@@ -27,6 +28,22 @@ type ServiceConfig struct {
 	AllowedExts    []string
 }
 
+// VerificationData — данные анкеты «Запрос кода», введённые студентом.
+type VerificationData struct {
+	FirstName string
+	LastName  string
+	Group     string
+	TgName    string
+	Username  string
+}
+
+// VerificationResult — результат верификации.
+type VerificationResult struct {
+	Score  int
+	Stream string
+	Match  identity.Match
+}
+
 // Service связывает репозитории, файловое хранилище и конфиг.
 type Service struct {
 	accounts    AccountRepository
@@ -36,17 +53,10 @@ type Service struct {
 	submissions SubmissionRepository
 	news        NewsRepository
 	files       FileStorage
+	identity    IdentityIndex
 
-	// loginLimiter — защита от перебора кодов: fixed window, счётчик
-	// попыток на пользователя. Если кто-то в цикле дёргает Login,
-	// лимитер перестаёт пускать до конца окна.
 	loginLimiter LoginLimiter
 
-	// log используется только для некритичных операций, которые не
-	// должны прерывать основной поток: удаление файла-сироты после
-	// неудачной записи в БД, best-effort очистка заявки на код,
-	// fallback на legacy-сдачи при недоступной homework.
-	// Критичные ошибки возвращаются вызывающему как error.
 	log *zap.Logger
 
 	maxSubmissions int
@@ -64,6 +74,7 @@ func New(
 	submissions SubmissionRepository,
 	news NewsRepository,
 	files FileStorage,
+	identityIdx IdentityIndex,
 	loginLimiter LoginLimiter,
 	log *zap.Logger,
 	cfg ServiceConfig,
@@ -80,6 +91,7 @@ func New(
 		submissions:    submissions,
 		news:           news,
 		files:          files,
+		identity:       identityIdx,
 		loginLimiter:   loginLimiter,
 		log:            log,
 		maxSubmissions: cfg.MaxSubmissions,
@@ -91,14 +103,12 @@ func New(
 // MaxFileSize возвращает размер одного файла в байтах.
 func (s *Service) MaxFileSize() int64 { return s.maxFileSize }
 
-// MaxFileSizeMB возвращает лимит размера файла в мегабайтах для
-// отображения в текстах.
+// MaxFileSizeMB возвращает лимит размера файла в мегабайтах.
 func (s *Service) MaxFileSizeMB() int64 {
 	return s.maxFileSize / (1024 * 1024)
 }
 
-// AllowedExtsDisplay возвращает список разрешённых расширений,
-// отсортированный по алфавиту и разделённый запятыми.
+// AllowedExtsDisplay возвращает список разрешённых расширений строкой.
 func (s *Service) AllowedExtsDisplay() string {
 	exts := make([]string, 0, len(s.allowedExts))
 	for ext := range s.allowedExts {
@@ -128,17 +138,6 @@ func (s *Service) SubmissionCount(ctx context.Context, userID int64, themeCode s
 }
 
 // SubmitHomework сохраняет файл и записывает сдачу.
-//
-// Возвращаемые ошибки:
-//
-//	domain.ErrNotFound        — нет аккаунта, студент пропал, темы нет;
-//	domain.ErrBadFileType     — недопустимое расширение;
-//	domain.ErrFileTooLarge    — файл превышает лимит;
-//	domain.ErrTooManyAttempts — лимит попыток исчерпан.
-//
-// Legacy-сдачи (homework старого бота) в лимит попыток НЕ входят:
-// там колонки attempt нет, лимита не было, значит и в новом боте
-// студент начинает с чистого счётчика.
 func (s *Service) SubmitHomework(
 	ctx context.Context,
 	userID int64,
@@ -150,7 +149,6 @@ func (s *Service) SubmitHomework(
 		return domain.Submission{}, err
 	}
 
-	// Повторная проверка доступа: не доверяем коду темы из callback.
 	theme, err := s.homework.GetTheme(ctx, student.Code, themeCode)
 	if err != nil {
 		return domain.Submission{}, err
@@ -172,7 +170,6 @@ func (s *Service) SubmitHomework(
 	}
 	attempt := count + 1
 
-	// Порядок: проверки → файл → БД. Если БД не приняла запись, файл удаляем.
 	relPath, err := s.files.SaveHomework(student, theme, attempt, originalName, data)
 	if err != nil {
 		return domain.Submission{}, err
@@ -187,9 +184,6 @@ func (s *Service) SubmitHomework(
 	}
 	id, err := s.submissions.Create(ctx, sub)
 	if err != nil {
-		// Откат файла — best-effort. Если Remove упадёт, на диске
-		// останется файл-сирота: в БД записи нет, никто его не удалит.
-		// Логируем Error, чтобы инцидент был виден при разборе.
 		if rerr := s.files.Remove(relPath); rerr != nil {
 			s.log.Error("не удалось удалить файл после ошибки БД",
 				zap.Int64("user_id", userID),
@@ -206,19 +200,7 @@ func (s *Service) SubmitHomework(
 }
 
 // Login проверяет персональный код и привязывает его к Telegram-аккаунту.
-// Первым делом списывает попытку у лимитера — флуд отсекается до БД.
-// Успешный вход сбрасывает окно лимитера: остатки попыток больше не нужны.
-//
-// Возвращаемые ошибки:
-//
-//	domain.ErrTooManyAttempts — лимит попыток исчерпан, подожди;
-//	domain.ErrNotFound        — студент с таким кодом не найден;
-//	domain.ErrCodeTaken       — код уже привязан к другому аккаунту;
-//	domain.ErrAccountExists   — у пользователя уже есть аккаунт.
 func (s *Service) Login(ctx context.Context, userID int64, code string) (domain.Student, error) {
-	// Лимит проверяем ДО всего остального: смысл в том, чтобы не
-	// нагружать БД и студенческий snapshot на флуде. Неудачные попытки
-	// тоже тратят токен — иначе перебор не остановить.
 	if !s.loginLimiter.Allow(userID) {
 		return domain.Student{}, domain.ErrTooManyAttempts
 	}
@@ -237,10 +219,6 @@ func (s *Service) Login(ctx context.Context, userID int64, code string) (domain.
 		return domain.Student{}, err
 	}
 
-	// Заявка на код больше не нужна — удаляем, чтобы не висела у админа.
-	// Best-effort: если не удалить, ущерба нет, пользователь уже вошёл.
-	// Debug — потому что при систематическом сбое (права на папку) это
-	// полезно видеть, но Warn'ом шуметь не за что.
 	if err := s.files.RemoveLoginRequest(userID); err != nil {
 		s.log.Debug("не удалось удалить заявку на код после входа",
 			zap.Int64("user_id", userID),
@@ -248,18 +226,12 @@ func (s *Service) Login(ctx context.Context, userID int64, code string) (domain.
 		)
 	}
 
-	// Успешный вход — сбрасываем окно: после logout пользователь должен
-	// получить свежие попытки, а не остатки от прошлого окна.
 	s.loginLimiter.Reset(userID)
 
 	return student, nil
 }
 
 // CurrentStudent возвращает студента, к которому привязан аккаунт.
-//
-// Возвращает:
-//
-//   - domain.ErrNotFound — аккаунта нет или студент пропал из выгрузки.
 func (s *Service) CurrentStudent(ctx context.Context, userID int64) (domain.Student, error) {
 	acc, err := s.accounts.GetByTelegramID(ctx, userID)
 	if err != nil {
@@ -285,10 +257,7 @@ func (s *Service) Logout(ctx context.Context, userID int64) error {
 	return s.accounts.DeleteByTelegramID(ctx, userID)
 }
 
-// mergeLegacySubmitted доливает в map[theme]bool факты сдач из старого
-// бота (homework в snapshot.db). Ошибка legacy-репозитория НЕ возвращается:
-// историческая сдача — приятный бонус, без неё бот работает. Warn в лог,
-// карта остаётся как была (только new-сдачи).
+// mergeLegacySubmitted доливает сдачи старого бота.
 func (s *Service) mergeLegacySubmitted(
 	ctx context.Context,
 	userID int64,
@@ -312,7 +281,7 @@ func (s *Service) mergeLegacySubmitted(
 	}
 }
 
-// Subjects возвращает предметы студента, привязанного к аккаунту.
+// Subjects возвращает предметы студента.
 func (s *Service) Subjects(ctx context.Context, userID int64) ([]domain.Subject, error) {
 	student, err := s.CurrentStudent(ctx, userID)
 	if err != nil {
@@ -321,9 +290,7 @@ func (s *Service) Subjects(ctx context.Context, userID int64) ([]domain.Subject,
 	return s.homework.ListSubjects(ctx, student.Code)
 }
 
-// Themes возвращает темы предмета, доступные студенту.
-// Каждой теме проставляется флаг Submitted, если по ней есть сдача
-// в новом боте ИЛИ в старом (homework snapshot.db).
+// Themes возвращает темы предмета.
 func (s *Service) Themes(ctx context.Context, userID int64, subjectCode int64) ([]domain.Theme, error) {
 	student, err := s.CurrentStudent(ctx, userID)
 	if err != nil {
@@ -356,8 +323,7 @@ func (s *Service) Themes(ctx context.Context, userID int64, subjectCode int64) (
 	return themes, nil
 }
 
-// Theme возвращает одну тему с повторной проверкой доступа.
-// Флаг Submitted выставляется по union нового бота и legacy-сдач.
+// Theme возвращает одну тему.
 func (s *Service) Theme(ctx context.Context, userID int64, themeCode string) (domain.Theme, error) {
 	student, err := s.CurrentStudent(ctx, userID)
 	if err != nil {
@@ -381,12 +347,7 @@ func (s *Service) Theme(ctx context.Context, userID int64, themeCode string) (do
 	return theme, nil
 }
 
-// SubmissionSummaries возвращает все темы студента (с ДЗ) с количеством
-// попыток по каждой. Источники: snapshot.db (темы и предметы),
-// storage.db (сдачи нового бота) и snapshot.db.homework (legacy-сдачи).
-//
-// Attempts — попытки в новом боте (лимит). Submitted — сдано в новом
-// боте ИЛИ в старом (для иконки 🟢 на экране «Мои сдачи»).
+// SubmissionSummaries возвращает все темы студента.
 func (s *Service) SubmissionSummaries(ctx context.Context, userID int64) ([]domain.SubmissionSummary, error) {
 	student, err := s.CurrentStudent(ctx, userID)
 	if err != nil {
@@ -433,24 +394,6 @@ func (s *Service) SubmissionSummaries(ctx context.Context, userID int64) ([]doma
 	return result, nil
 }
 
-// RequestCode сохраняет запрос персонального кода.
-//
-// Возвращает:
-//
-//   - domain.ErrSupportRequestExists — запрос уже был отправлен.
-func (s *Service) RequestCode(ctx context.Context, userID int64, name, username string) error {
-	exists, err := s.files.LoginRequestExists(userID)
-	if err != nil {
-		return err
-	}
-	if exists {
-		return domain.ErrSupportRequestExists
-	}
-	link := telegramLink(userID, username)
-	_, err = s.files.SaveLoginRequest(userID, name, username, link)
-	return err
-}
-
 // SubmitSupportText сохраняет текстовое обращение.
 func (s *Service) SubmitSupportText(
 	ctx context.Context,
@@ -475,8 +418,7 @@ func (s *Service) SubmitSupportFile(
 	return err
 }
 
-// buildSupportRequest собирает данные для файла обращения. Если студент
-// не авторизован, поля студента остаются нулевыми — это допустимо.
+// buildSupportRequest собирает данные для файла обращения.
 func (s *Service) buildSupportRequest(
 	ctx context.Context,
 	userID int64,
@@ -509,8 +451,7 @@ func telegramLink(userID int64, username string) string {
 	return fmt.Sprintf("tg://user?id=%d", userID)
 }
 
-// SyncNews синхронизирует темы из snapshot.db с seen_themes в storage.db:
-// новые добавляет в news, исчезнувшие — убирает.
+// SyncNews синхронизирует темы из snapshot.db с seen_themes в storage.db.
 func (s *Service) SyncNews(ctx context.Context) error {
 	current, err := s.homework.ListAllHomeworkThemes(ctx)
 	if err != nil {
@@ -574,7 +515,6 @@ func (s *Service) News(ctx context.Context, userID int64) ([]domain.NewsEntry, e
 		return nil, err
 	}
 
-	// Берём с запасом — после фильтра по потоку может остаться меньше 3.
 	latest, err := s.news.ListLatest(ctx, 10)
 	if err != nil {
 		return nil, err
@@ -611,9 +551,152 @@ func (s *Service) News(ctx context.Context, userID int64) ([]domain.NewsEntry, e
 	return result, nil
 }
 
+// LoginRequestExists сообщает, есть ли у пользователя активная заявка
+// на код (TTL 30 дней).
+func (s *Service) LoginRequestExists(userID int64) (bool, error) {
+	return s.files.LoginRequestExists(userID)
+}
+
+// GroupsForSelection возвращает имена групп для кнопок (по алфавиту).
+func (s *Service) GroupsForSelection() []string {
+	return s.identity.Groups()
+}
+
+// StreamForGroup возвращает имя потока для группы. Пустая строка —
+// поток не задан или группа неизвестна.
+func (s *Service) StreamForGroup(group string) string {
+	return s.identity.StreamForGroup(group)
+}
+
+// SubmitVerificationRequest сверяет введённые данные с индексом,
+// собирает .txt и сохраняет заявку. Всегда сохраняет (даже score=1) —
+// препод сам решает, кому отвечать.
+func (s *Service) SubmitVerificationRequest(
+	ctx context.Context,
+	userID int64,
+	data VerificationData,
+) (VerificationResult, error) {
+	match := s.identity.Find(data.FirstName, data.LastName, data.Group)
+	stream := s.identity.StreamForGroup(data.Group)
+
+	content := buildVerificationText(userID, data, match, stream, time.Now())
+
+	if _, err := s.files.SaveLoginRequest(userID, match.Score, content); err != nil {
+		return VerificationResult{}, err
+	}
+
+	s.log.Info("заявка на код сохранена",
+		zap.Int64("user_id", userID),
+		zap.Int("score", match.Score),
+		zap.String("group", data.Group),
+	)
+
+	return VerificationResult{Score: match.Score, Stream: stream, Match: match}, nil
+}
+
+// buildVerificationText собирает .txt для заявки на код.
+func buildVerificationText(
+	userID int64,
+	data VerificationData,
+	match identity.Match,
+	stream string,
+	now time.Time,
+) string {
+	var b strings.Builder
+
+	b.WriteString("Причина: Запрос кода\n")
+	b.WriteString(fmt.Sprintf("Оценка: %d/3\n", match.Score))
+	b.WriteString("Дата: ")
+	b.WriteString(now.Format("2006-01-02 15:04:05"))
+	b.WriteString("\n\n")
+
+	b.WriteString("Заявленные данные:\n")
+	b.WriteString("  Имя: ")
+	b.WriteString(data.FirstName)
+	b.WriteString("\n")
+	b.WriteString("  Фамилия: ")
+	b.WriteString(data.LastName)
+	b.WriteString("\n")
+	b.WriteString("  Группа: ")
+	b.WriteString(data.Group)
+	b.WriteString("\n")
+	b.WriteString("  Поток: ")
+	if stream == "" {
+		b.WriteString("не задан\n")
+	} else {
+		b.WriteString(stream)
+		b.WriteString("\n")
+	}
+	b.WriteString("\n")
+
+	b.WriteString("Результат проверки:\n")
+	switch match.Score {
+	case 3:
+		if len(match.Exact) == 1 {
+			b.WriteString("  В БД найден: ")
+			b.WriteString(match.Exact[0].FullName)
+			b.WriteString(", ")
+			b.WriteString(data.Group)
+			b.WriteString("\n")
+		} else {
+			names := make([]string, len(match.Exact))
+			for i, s := range match.Exact {
+				names[i] = s.FullName
+			}
+			b.WriteString("  Найдено несколько: ")
+			b.WriteString(strings.Join(names, "; "))
+			b.WriteString(" — требуется уточнение\n")
+		}
+	case 2:
+		var parts []string
+		if len(match.FirstOnly) > 0 {
+			names := make([]string, len(match.FirstOnly))
+			for i, s := range match.FirstOnly {
+				names[i] = s.FullName
+			}
+			parts = append(parts, fmt.Sprintf(
+				"совпало имя: в группе есть «%s» (%s)",
+				data.FirstName, strings.Join(names, ", ")))
+		}
+		if len(match.LastOnly) > 0 {
+			names := make([]string, len(match.LastOnly))
+			for i, s := range match.LastOnly {
+				names[i] = s.FullName
+			}
+			parts = append(parts, fmt.Sprintf(
+				"совпала фамилия: в группе есть «%s» (%s)",
+				data.LastName, strings.Join(names, ", ")))
+		}
+		b.WriteString("  ")
+		b.WriteString(strings.Join(parts, "\n  "))
+		b.WriteString("\n")
+	default:
+		b.WriteString(fmt.Sprintf(
+			"  В группе %s нет студентов с именем «%s» или фамилией «%s»\n",
+			data.Group, data.FirstName, data.LastName))
+	}
+	b.WriteString("\n")
+
+	b.WriteString("Telegram:\n")
+	if data.TgName != "" {
+		b.WriteString("  Имя: ")
+		b.WriteString(data.TgName)
+		b.WriteString("\n")
+	}
+	if data.Username != "" {
+		b.WriteString("  Username: @")
+		b.WriteString(data.Username)
+		b.WriteString("\n")
+	}
+	b.WriteString("  Ссылка: ")
+	b.WriteString(telegramLink(userID, data.Username))
+	b.WriteString("\n")
+
+	return b.String()
+}
+
 // LoginRetryAfter возвращает, сколько осталось до конца окна лимитера,
 // если пользователь сейчас заблокирован. Если не заблокирован — 0.
-// Используется handler'ом, чтобы показать точное время в сообщении.
 func (s *Service) LoginRetryAfter(userID int64) time.Duration {
 	return s.loginLimiter.RetryAfter(userID)
 }

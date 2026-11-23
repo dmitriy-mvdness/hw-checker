@@ -1,6 +1,4 @@
-// Package main — точка входа Telegram-бота: читает конфиг, собирает
-// зависимости (БД, репозитории, сервис, handler) и запускает long-polling.
-// Логика запуска вынесена в run, чтобы корректно обрабатывать ошибки.
+// Package main — точка входа Telegram-бота.
 package main
 
 import (
@@ -18,6 +16,7 @@ import (
 	"github.com/dmitriy-mvdness/hw-checker/internal/config"
 	"github.com/dmitriy-mvdness/hw-checker/internal/database"
 	"github.com/dmitriy-mvdness/hw-checker/internal/handler"
+	"github.com/dmitriy-mvdness/hw-checker/internal/identity"
 	"github.com/dmitriy-mvdness/hw-checker/internal/logger"
 	"github.com/dmitriy-mvdness/hw-checker/internal/network"
 	"github.com/dmitriy-mvdness/hw-checker/internal/ratelimit"
@@ -27,13 +26,11 @@ import (
 	"github.com/dmitriy-mvdness/hw-checker/internal/storage"
 )
 
-// loginAttemptsPerMinute — сколько попыток ввода кода разрешено одному
-// пользователю за минуту. Защита не от взлома, а от флуда: если кто-то
-// случайно (или скриптом) долбит код в цикле, сервис не идёт в БД на
-// каждое сообщение.
 const loginAttemptsPerMinute = 10
 
-// main читает конфиг, инициализирует логгер и запускает run.
+// identityReloadInterval — как часто перезагружаем индекс студентов.
+const identityReloadInterval = 12 * time.Hour
+
 func main() {
 	// Читаем .env из текущей рабочей папки. Если файла нет — тихо
 	// игнорируем: переменные могут приходить из окружения (systemd,
@@ -97,13 +94,45 @@ func run(cfg *config.Config, log *zap.Logger) error {
 	database.CheckSnapshotFreshness(log, cfg.Database.SnapshotPath,
 		time.Duration(cfg.Database.SnapshotMaxAgeHours)*time.Hour)
 
-	// Репозитории: по одному на каждую базу.
-	accounts := repository.NewAccounts(db.Storage)         // storage.db, чтение и запись
-	students := repository.NewStudents(db.Snapshot)        // snapshot.db, только чтение
-	homework := repository.NewHomework(db.Snapshot)        // snapshot.db, только чтение
-	legacy := repository.NewLegacySubmissions(db.Snapshot) // snapshot.db, homework старого бота, только чтение
-	submissions := repository.NewSubmissions(db.Storage)   // storage.db, чтение и запись
-	news := repository.NewNews(db.Storage)                 // storage.db, чтение и запись
+	// Индекс студентов для верификации при запросе кода.
+	identityIdx, err := identity.Load(db.Snapshot, log)
+	if err != nil {
+		return fmt.Errorf("identity index: %w", err)
+	}
+	log.Info("индекс студентов загружен",
+		zap.Int("students", identityIdx.Len()),
+		zap.Int("groups", len(identityIdx.Groups())),
+	)
+
+	// Фоновая перезагрузка индекса.
+	go func() {
+		ticker := time.NewTicker(identityReloadInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				rctx, rcancel := context.WithTimeout(context.Background(), 60*time.Second)
+				if err := identityIdx.Reload(rctx); err != nil {
+					log.Warn("не удалось перезагрузить индекс студентов", zap.Error(err))
+				} else {
+					log.Info("индекс студентов перезагружен",
+						zap.Int("students", identityIdx.Len()),
+						zap.Int("groups", len(identityIdx.Groups())),
+					)
+				}
+				rcancel()
+			}
+		}
+	}()
+
+	accounts := repository.NewAccounts(db.Storage)
+	students := repository.NewStudents(db.Snapshot)
+	homework := repository.NewHomework(db.Snapshot)
+	legacy := repository.NewLegacySubmissions(db.Snapshot)
+	submissions := repository.NewSubmissions(db.Storage)
+	news := repository.NewNews(db.Storage)
 
 	files := storage.NewFiles(cfg.Files.HomeworkDir)
 
@@ -115,14 +144,16 @@ func run(cfg *config.Config, log *zap.Logger) error {
 	loginLimiter := ratelimit.New(loginAttemptsPerMinute)
 	defer loginLimiter.Close()
 
-	// Сервис, обработчики, бот.
-	svc := service.New(accounts, students, homework, legacy, submissions, news, files,
-		loginLimiter, log, service.ServiceConfig{
+	svc := service.New(
+		accounts, students, homework, legacy, submissions, news, files,
+		identityIdx, loginLimiter, log,
+		service.ServiceConfig{
 			MaxSubmissions: cfg.Files.MaxSubmissionsPerTheme,
 			MaxFileSize:    cfg.Files.MaxFileSizeBytes,
 			AllowedExts:    cfg.Files.AllowedExts,
-		})
-	h := handler.New(svc, authStates, log, httpClient)
+		},
+	)
+	h := handler.New(svc, authStates, log, httpClient, cfg)
 
 	// Таймаут 120с — для long-polling API-запросов бота. Библиотека
 	// оборачивает каждый вызов в context.WithTimeout, включая
@@ -149,7 +180,7 @@ func run(cfg *config.Config, log *zap.Logger) error {
 	}
 
 	log.Info("бот запущен", zap.String("env", cfg.Logger.Environment))
-	b.Start(ctx) // блокируется до Ctrl+C или SIGTERM
+	b.Start(ctx)
 
 	// Дренаж: b.Start вернулся, ждём уже начатые обработчики.
 	// 60 секунд: через Tor-мост 20 МБ идут 1–3 минуты. 60 сек — это
@@ -159,7 +190,7 @@ func run(cfg *config.Config, log *zap.Logger) error {
 		context.Background(), 60*time.Second)
 	defer cancelShutdown()
 
-	h.Shutdown(shutdownCtx) // логирует результат сам
+	h.Shutdown(shutdownCtx)
 
 	httpClient.CloseIdleConnections()
 

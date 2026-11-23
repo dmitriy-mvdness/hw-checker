@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/dmitriy-mvdness/hw-checker/internal/domain"
+	"github.com/dmitriy-mvdness/hw-checker/internal/identity"
 )
 
 // Фейки репозиториев и файлового хранилища для тестов сервиса.
@@ -298,7 +299,7 @@ type fakeFiles struct {
 	saveHomeworkFn       func(student domain.Student, theme domain.Theme, attempt int, originalName string, data []byte) (string, error)
 	removeFn             func(relPath string) error
 	loginRequestExistsFn func(telegramID int64) (bool, error)
-	saveLoginRequestFn   func(telegramID int64, name, username, link string) (string, error)
+	saveLoginRequestFn   func(telegramID int64, score int, content string) (string, error)
 	removeLoginRequestFn func(telegramID int64) error
 	saveSupportTextFn    func(req domain.SupportRequest) (string, error)
 	saveSupportFileFn    func(req domain.SupportRequest, originalName string, data []byte) (string, error)
@@ -333,11 +334,11 @@ func (f *fakeFiles) LoginRequestExists(telegramID int64) (bool, error) {
 	return false, nil
 }
 
-func (f *fakeFiles) SaveLoginRequest(telegramID int64, name, username, link string) (string, error) {
+func (f *fakeFiles) SaveLoginRequest(telegramID int64, score int, content string) (string, error) {
 	if f.saveLoginRequestFn != nil {
-		return f.saveLoginRequestFn(telegramID, name, username, link)
+		return f.saveLoginRequestFn(telegramID, score, content)
 	}
-	return "support/login/2024-01-01/tg1.txt", nil
+	return "support/login/2024-01-01/3-3_tg1.txt", nil
 }
 
 func (f *fakeFiles) RemoveLoginRequest(telegramID int64) error {
@@ -364,6 +365,56 @@ func (f *fakeFiles) SaveSupportFile(req domain.SupportRequest, originalName stri
 	}
 	return "support/bug/info.txt", nil
 }
+
+// --- IdentityIndex ------------------------------------------------------
+
+// fakeIdentity — фейк in-memory индекса студентов.
+// По умолчанию: пустой Find (Score=1), пустые Groups, пустой поток.
+// Тесты переопределяют нужное через *.xxxFn.
+type fakeIdentity struct {
+	mu sync.Mutex
+
+	findFn           func(first, last, group string) identity.Match
+	groupsFn         func() []string
+	streamForGroupFn func(group string) string
+
+	// Журнал вызовов Find — чтобы тесты могли проверить, что
+	// сервис передал нормализованные данные.
+	findCalls []identityCall
+}
+
+type identityCall struct {
+	FirstName string
+	LastName  string
+	Group     string
+}
+
+func (f *fakeIdentity) Find(first, last, group string) identity.Match {
+	f.mu.Lock()
+	f.findCalls = append(f.findCalls, identityCall{FirstName: first, LastName: last, Group: group})
+	f.mu.Unlock()
+
+	if f.findFn != nil {
+		return f.findFn(first, last, group)
+	}
+	return identity.Match{Score: 1}
+}
+
+func (f *fakeIdentity) Groups() []string {
+	if f.groupsFn != nil {
+		return f.groupsFn()
+	}
+	return nil
+}
+
+func (f *fakeIdentity) StreamForGroup(group string) string {
+	if f.streamForGroupFn != nil {
+		return f.streamForGroupFn(group)
+	}
+	return ""
+}
+
+func (f *fakeIdentity) Len() int { return 0 }
 
 // --- LoginLimiter -------------------------------------------------------
 
@@ -404,7 +455,7 @@ func (f *fakeLoginLimiter) Reset(userID int64) {
 
 // --- Хелпер сборки сервиса ---------------------------------------------
 
-// fakeBundle держит все восемь фейков, чтобы тесты могли дотянуться
+// fakeBundle держит все фейки, чтобы тесты могли дотянуться
 // до любого из них одной переменной.
 type fakeBundle struct {
 	accounts    *fakeAccounts
@@ -414,6 +465,7 @@ type fakeBundle struct {
 	submissions *fakeSubmissions
 	news        *fakeNews
 	files       *fakeFiles
+	identity    *fakeIdentity
 	limiter     *fakeLoginLimiter
 }
 
@@ -429,6 +481,7 @@ func newTestService(cfg ServiceConfig) (*Service, *fakeBundle) {
 		submissions: &fakeSubmissions{},
 		news:        &fakeNews{},
 		files:       &fakeFiles{},
+		identity:    &fakeIdentity{},
 		limiter:     &fakeLoginLimiter{},
 	}
 
@@ -440,6 +493,7 @@ func newTestService(cfg ServiceConfig) (*Service, *fakeBundle) {
 		b.submissions,
 		b.news,
 		b.files,
+		b.identity,
 		b.limiter,
 		zapNop(),
 		cfg,

@@ -14,11 +14,10 @@ import (
 	"go.uber.org/zap"
 )
 
-// callbackHandlerFunc — обработчик точного маршрута (например, "main_menu").
+// callbackHandlerFunc — обработчик точного маршрута.
 type callbackHandlerFunc func(ctx context.Context, b *bot.Bot, userID, chatID int64, messageID int) error
 
-// callbackPrefixHandlerFunc — обработчик префиксного маршрута
-// (например, "subject:5": префикс "subject:", аргумент "5").
+// callbackPrefixHandlerFunc — обработчик префиксного маршрута.
 type callbackPrefixHandlerFunc func(ctx context.Context, b *bot.Bot, userID, chatID int64, messageID int, arg string) error
 
 // protectedRoutes — экраны, доступные только после входа. Ключи — точные.
@@ -47,21 +46,36 @@ func (h *Handler) handleCallback(
 	}
 
 	data := update.CallbackQuery.Data
+	userID := update.CallbackQuery.From.ID
+
+	// Регистрируем обработчики reg-маршрутов. В protectedRoutes их нет —
+	// анкета доступна неавторизованным.
+	isBack := strings.HasPrefix(data, keyboard.BackCallbackPrefix)
+	isRequestCode := data == keyboard.CbRequestCode
+	isRegRoute := strings.HasPrefix(data, keyboard.PrefixRegGroupPick) ||
+		strings.HasPrefix(data, keyboard.PrefixRegGroupPage) ||
+		data == keyboard.CbRegConfirm ||
+		data == keyboard.CbRegCancel
 
 	// 1. СРАЗУ отвечаем на callback, чтобы уложиться в таймаут Telegram.
 	safeGo(h.log, func() {
 		params := &bot.AnswerCallbackQueryParams{CallbackQueryID: update.CallbackQuery.ID}
-		if h.states.IsWaitingCode(update.CallbackQuery.From.ID) &&
-			!strings.HasPrefix(data, keyboard.BackCallbackPrefix) &&
-			data != keyboard.CbRequestCode {
+
+		waitingCode := h.states.IsWaitingCode(userID)
+		waitingReg := h.states.IsWaitingReg(userID)
+
+		if waitingCode && !isBack && !isRequestCode {
 			params.Text = "Сначала введи код или нажми «Назад»"
 			params.ShowAlert = true
 		}
+		if waitingReg && !isRegRoute && !isBack && !isRequestCode {
+			params.Text = "Сначала заверши проверку или нажми «Отмена»"
+			params.ShowAlert = true
+		}
+
 		if _, err := b.AnswerCallbackQuery(ctx, params); err != nil {
 			h.log.Warn("не удалось ответить на callback",
-				zap.Int64("user_id", update.CallbackQuery.From.ID),
-				zap.Error(err),
-			)
+				zap.Int64("user_id", userID), zap.Error(err))
 		}
 	})
 
@@ -70,17 +84,27 @@ func (h *Handler) handleCallback(
 		return
 	}
 
-	// 3. Теперь выполняем остальную логику.
-	userID := update.CallbackQuery.From.ID
 	chatID := update.CallbackQuery.Message.Message.Chat.ID
 	messageID := update.CallbackQuery.Message.Message.ID
 
-	isBack := strings.HasPrefix(data, keyboard.BackCallbackPrefix)
-	isRequestCode := data == keyboard.CbRequestCode
+	// Блокировка основной логики.
+	waitingCode := h.states.IsWaitingCode(userID)
+	waitingReg := h.states.IsWaitingReg(userID)
 
-	// Блокировка, если пользователь вводит код (для основной логики).
-	blocked := h.states.IsWaitingCode(userID) && !isBack && !isRequestCode
+	blocked := (waitingCode && !isBack && !isRequestCode) ||
+		(waitingReg && !isRegRoute && !isBack && !isRequestCode)
 	if blocked {
+		return
+	}
+
+	if isRegRoute && !waitingReg {
+		safeGo(h.log, func() {
+			_, _ = b.AnswerCallbackQuery(ctx, &bot.AnswerCallbackQueryParams{
+				CallbackQueryID: update.CallbackQuery.ID,
+				Text:            "Сессия истекла. Начни заново.",
+				ShowAlert:       true,
+			})
+		})
 		return
 	}
 
@@ -90,7 +114,7 @@ func (h *Handler) handleCallback(
 
 	route := strings.TrimPrefix(data, keyboard.BackCallbackPrefix)
 
-	// Ранний выход для кнопок-заглушек, чтобы не проверять авторизацию
+	// Ранний выход для кнопок-заглушек.
 	if route == keyboard.CbIgnore {
 		return
 	}
@@ -99,18 +123,15 @@ func (h *Handler) handleCallback(
 		_, err := h.svc.CurrentStudent(ctx, userID)
 		switch {
 		case errors.Is(err, domain.ErrNotFound):
-			if err := h.editMessage(ctx, b, chatID, messageID, notLoggedText, keyboard.AuthKeyboard(), models.ParseModeHTML); err != nil {
+			if err := h.editMessage(ctx, b, chatID, messageID, notLoggedText,
+				keyboard.AuthKeyboard(), models.ParseModeHTML); err != nil {
 				h.log.Warn("не удалось показать экран входа",
-					zap.Int64("user_id", userID),
-					zap.Error(err),
-				)
+					zap.Int64("user_id", userID), zap.Error(err))
 			}
 			return
 		case err != nil:
 			h.log.Error("не удалось проверить авторизацию",
-				zap.Int64("user_id", userID),
-				zap.Error(err),
-			)
+				zap.Int64("user_id", userID), zap.Error(err))
 			return
 		}
 	}
@@ -125,8 +146,7 @@ func (h *Handler) handleCallback(
 	}
 }
 
-// dispatch выбирает обработчик: сначала точное совпадение,
-// затем — первое подходящее префиксное.
+// dispatch выбирает обработчик: сначала точное, затем префиксное.
 func (h *Handler) dispatch(
 	ctx context.Context,
 	b *bot.Bot,
@@ -146,13 +166,17 @@ func (h *Handler) dispatch(
 }
 
 // isProtected проверяет, требует ли маршрут входа в аккаунт.
-// Любой префиксный маршрут защищён.
 func (h *Handler) isProtected(route string) bool {
 	if protectedRoutes[route] {
 		return true
 	}
 	for _, pr := range h.callbackPrefixRoutes {
 		if strings.HasPrefix(route, pr.prefix) {
+			// Reg-маршруты не требуют авторизации.
+			if pr.prefix == keyboard.PrefixRegGroupPick ||
+				pr.prefix == keyboard.PrefixRegGroupPage {
+				return false
+			}
 			return true
 		}
 	}

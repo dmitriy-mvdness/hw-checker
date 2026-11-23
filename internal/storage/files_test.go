@@ -48,12 +48,12 @@ func TestLoginRequestExists_ExpiresAfterTTL(t *testing.T) {
 	const tgID int64 = 12345
 
 	// Создаём заявку в «виртуальный» день 2026-01-15.
-	_, err := f.SaveLoginRequest(tgID, "Иван", "ivan", "https://t.me/ivan")
+	_, err := f.SaveLoginRequest(tgID, 3, "content")
 	require.NoError(t, err)
 
 	// Синхронизируем mtime файла с виртуальными часами.
 	filePath := filepath.Join(f.base, "support", "login",
-		now.Format("2006-01-02"), "tg12345.txt")
+		now.Format("2006-01-02"), "3-3_tg12345.txt")
 	syncMtime(t, filePath, *now)
 
 	// Сразу после создания — заявка активна.
@@ -105,12 +105,12 @@ func TestLoginRequestExists_FreshFolderOldFile(t *testing.T) {
 	const tgID int64 = 12345
 
 	// Создаём заявку «сегодня».
-	_, err := f.SaveLoginRequest(tgID, "Иван", "ivan", "https://t.me/ivan")
+	_, err := f.SaveLoginRequest(tgID, 3, "content")
 	require.NoError(t, err)
 
 	// Находим файл и ставим mtime в прошлое за пределы TTL.
 	date := now.Format("2006-01-02")
-	filePath := filepath.Join(f.base, "support", "login", date, "tg12345.txt")
+	filePath := filepath.Join(f.base, "support", "login", date, "3-3_tg12345.txt")
 	oldTime := now.Add(-100 * 24 * time.Hour)
 	require.NoError(t, os.Chtimes(filePath, oldTime, oldTime))
 
@@ -138,7 +138,7 @@ func TestLoginRequestExists_MultipleDates(t *testing.T) {
 
 	const tgID int64 = 12345
 
-	// Старая заявка — 100 дней назад.
+	// Старая заявка — 100 дней назад (старый формат имени).
 	oldDate := now.Add(-100 * 24 * time.Hour)
 	oldRelDir := filepath.Join("support", "login", oldDate.Format("2006-01-02"))
 	oldAbsDir := filepath.Join(f.base, oldRelDir)
@@ -146,16 +146,124 @@ func TestLoginRequestExists_MultipleDates(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(oldAbsDir, "tg12345.txt"),
 		[]byte("old"), 0o644))
 
-	// Свежая заявка — сегодня.
-	_, err := f.SaveLoginRequest(tgID, "Иван", "ivan", "https://t.me/ivan")
+	// Свежая заявка — сегодня (новый формат).
+	_, err := f.SaveLoginRequest(tgID, 3, "content")
 	require.NoError(t, err)
 
 	// Синхронизируем mtime свежего файла с виртуальными часами.
 	freshPath := filepath.Join(f.base, "support", "login",
-		now.Format("2006-01-02"), "tg12345.txt")
+		now.Format("2006-01-02"), "3-3_tg12345.txt")
 	syncMtime(t, freshPath, *now)
 
 	exists, err := f.LoginRequestExists(tgID)
 	require.NoError(t, err)
 	assert.True(t, exists, "свежая заявка перекрывает старую")
+}
+
+// --- Новый формат SaveLoginRequest + LoginRequestExists ---------------
+
+func TestSaveLoginRequest_FileNameFormat(t *testing.T) {
+	f, now := newFilesWithClock(t)
+	const tgID int64 = 12345
+
+	relPath, err := f.SaveLoginRequest(tgID, 3, "content")
+	require.NoError(t, err)
+
+	want := filepath.Join("support", "login",
+		now.Format("2006-01-02"), "3-3_tg12345.txt")
+	assert.Equal(t, want, relPath)
+
+	// Файл существует и содержит переданный контент.
+	abs := filepath.Join(f.base, relPath)
+	data, err := os.ReadFile(abs)
+	require.NoError(t, err)
+	assert.Equal(t, "content", string(data))
+}
+
+func TestSaveLoginRequest_ScoreOutOfRange(t *testing.T) {
+	f, _ := newFilesWithClock(t)
+	relPath, err := f.SaveLoginRequest(1, 99, "x")
+	require.NoError(t, err)
+	assert.Contains(t, relPath, "1-3_tg1.txt")
+}
+
+func TestLoginRequestExists_NewFormat(t *testing.T) {
+	f, now := newFilesWithClock(t)
+	const tgID int64 = 12345
+
+	_, err := f.SaveLoginRequest(tgID, 2, "x")
+	require.NoError(t, err)
+
+	// Синхронизируем mtime с виртуальными часами (см. старые тесты).
+	filePath := filepath.Join(f.base, "support", "login",
+		now.Format("2006-01-02"), "2-3_tg12345.txt")
+	syncMtime(t, filePath, *now)
+
+	exists, err := f.LoginRequestExists(tgID)
+	require.NoError(t, err)
+	assert.True(t, exists)
+}
+
+func TestLoginRequestExists_OldFormat(t *testing.T) {
+	// Старый формат tg<ID>.txt (без префикса) тоже распознаётся —
+	// обратная совместимость с заявками, сделанными до релиза.
+	f, now := newFilesWithClock(t)
+	const tgID int64 = 12345
+
+	date := now.Format("2006-01-02")
+	dir := filepath.Join(f.base, "support", "login", date)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	oldFile := filepath.Join(dir, "tg12345.txt")
+	require.NoError(t, os.WriteFile(oldFile, []byte("old"), 0o644))
+	syncMtime(t, oldFile, *now)
+
+	exists, err := f.LoginRequestExists(tgID)
+	require.NoError(t, err)
+	assert.True(t, exists)
+}
+
+func TestLoginRequestExists_NoFalsePositive(t *testing.T) {
+	// xtg12345.txt НЕ должен матчиться на tgID=12345.
+	f, now := newFilesWithClock(t)
+	date := now.Format("2006-01-02")
+	dir := filepath.Join(f.base, "support", "login", date)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	bad := filepath.Join(dir, "xtg12345.txt")
+	require.NoError(t, os.WriteFile(bad, []byte("x"), 0o644))
+	syncMtime(t, bad, *now)
+
+	exists, err := f.LoginRequestExists(12345)
+	require.NoError(t, err)
+	assert.False(t, exists)
+}
+
+func TestRemoveLoginRequest_RemovesBothFormats(t *testing.T) {
+	f, now := newFilesWithClock(t)
+	const tgID int64 = 12345
+
+	// Новый формат.
+	_, err := f.SaveLoginRequest(tgID, 3, "x")
+	require.NoError(t, err)
+	// Старый формат в другой датовой папке.
+	oldDate := now.Add(-5 * 24 * time.Hour).Format("2006-01-02")
+	oldDir := filepath.Join(f.base, "support", "login", oldDate)
+	require.NoError(t, os.MkdirAll(oldDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(oldDir, "tg12345.txt"), []byte("o"), 0o644))
+
+	require.NoError(t, f.RemoveLoginRequest(tgID))
+
+	// Проверяем, что ничего не осталось.
+	dates, err := os.ReadDir(filepath.Join(f.base, "support", "login"))
+	require.NoError(t, err)
+	for _, d := range dates {
+		if !d.IsDir() {
+			continue
+		}
+		entries, err := os.ReadDir(filepath.Join(f.base, "support", "login", d.Name()))
+		require.NoError(t, err)
+		for _, e := range entries {
+			assert.False(t, loginFileMatches(e.Name(), tgID),
+				"файл %s не должен остаться", e.Name())
+		}
+	}
 }
