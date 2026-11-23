@@ -352,3 +352,31 @@ func TestRetryTransport_NonFileTelegramRequest_StillRetries(t *testing.T) {
 	assert.False(t, skipRetryForFileDownload(req),
 		"getUpdates не должен считаться скачиванием файла")
 }
+
+func TestRetryTransport_NopCloserBody_FirstAttemptOK(t *testing.T) {
+	var bodies []string
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(b))
+		if calls.Add(1) == 1 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	tr := newTestTransport()
+	req, err := http.NewRequest(http.MethodPost, srv.URL, io.NopCloser(strings.NewReader("hello body")))
+	require.NoError(t, err)
+	resp, err := tr.RoundTrip(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Len(t, bodies, 2)
+	assert.Equal(t, "hello body", bodies[0], "первая попытка не должна уйти с пустым телом")
+	assert.Equal(t, "hello body", bodies[1])
+}

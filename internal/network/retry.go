@@ -77,6 +77,7 @@ func (t *RetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			return nil, fmt.Errorf("retry: read request body: %w", err)
 		}
 		bodyBytes = b
+		req.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 	}
 
 	var lastResp *http.Response

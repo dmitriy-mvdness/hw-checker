@@ -93,7 +93,12 @@ func (h *Handler) handleUpdate(
 	if text != "" {
 		// Reg-анкета — раньше всех остальных текстовых режимов, но
 		// после команд не проверяем: в анкете команды не работают.
-		if h.states.IsWaitingReg(userID) && !h.isCommand(text) {
+		if h.isCommand(text) && !h.states.IsWaitingCode(userID) {
+			h.states.Clear(userID)
+			h.handleCommand(ctx, b, update)
+			return
+		}
+		if h.states.IsWaitingReg(userID) {
 			h.handleRegText(ctx, b, update)
 			return
 		}
@@ -109,12 +114,6 @@ func (h *Handler) handleUpdate(
 			h.handleSupportInput(ctx, b, update)
 			return
 		}
-		// Команды живут вне режимов: работают всегда.
-		if h.isCommand(text) {
-			h.handleCommand(ctx, b, update)
-			return
-		}
-		// Свободный текст вне контекста — orphan.
 		h.handleOrphanUpdate(ctx, b, update)
 		return
 	}

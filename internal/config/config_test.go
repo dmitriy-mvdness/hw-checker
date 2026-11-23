@@ -26,6 +26,7 @@ func unsetAll(t *testing.T) {
 		"SNAPSHOT_DB_PATH", "STORAGE_DB_PATH",
 		"UPLOADS_DIR", "MAX_FILE_SIZE_MB", "ALLOWED_FILE_EXTS",
 		"MAX_SUBMISSIONS_PER_THEME",
+		"SUPPORT_USERNAME", "SNAPSHOT_MAX_AGE_HOURS",
 	}
 	for _, k := range keys {
 		t.Setenv(k, "")
@@ -50,6 +51,8 @@ func TestLoad_Defaults(t *testing.T) {
 	assert.Equal(t, 7, cfg.Logger.MaxFiles)
 	assert.Equal(t, 30, cfg.Logger.MaxAgeDays)
 	assert.True(t, cfg.Logger.Compress)
+	assert.Equal(t, "", cfg.SupportUsername)
+	assert.Equal(t, 72, cfg.Database.SnapshotMaxAgeHours)
 
 	// Database.
 	assert.Equal(t, "data/snapshot.db", cfg.Database.SnapshotPath)
@@ -87,6 +90,8 @@ func TestLoad_FromEnv(t *testing.T) {
 	t.Setenv("MAX_FILE_SIZE_MB", "5")
 	t.Setenv("ALLOWED_FILE_EXTS", "PDF, DocX")
 	t.Setenv("MAX_SUBMISSIONS_PER_THEME", "10")
+	t.Setenv("SUPPORT_USERNAME", "teacher_user")
+	t.Setenv("SNAPSHOT_MAX_AGE_HOURS", "24")
 
 	cfg := Load()
 
@@ -101,6 +106,8 @@ func TestLoad_FromEnv(t *testing.T) {
 	assert.Equal(t, 3, cfg.Logger.MaxFiles)
 	assert.Equal(t, 14, cfg.Logger.MaxAgeDays)
 	assert.False(t, cfg.Logger.Compress)
+	assert.Equal(t, "teacher_user", cfg.SupportUsername)
+	assert.Equal(t, 24, cfg.Database.SnapshotMaxAgeHours)
 
 	assert.Equal(t, "/var/data/snap.db", cfg.Database.SnapshotPath)
 	assert.Equal(t, "/var/data/stor.db", cfg.Database.StoragePath)

@@ -113,7 +113,7 @@ func run(cfg *config.Config, log *zap.Logger) error {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				rctx, rcancel := context.WithTimeout(context.Background(), 60*time.Second)
+				rctx, rcancel := context.WithTimeout(ctx, 60*time.Second)
 				if err := identityIdx.Reload(rctx); err != nil {
 					log.Warn("не удалось перезагрузить индекс студентов", zap.Error(err))
 				} else {

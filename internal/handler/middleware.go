@@ -49,15 +49,19 @@ func (h *Handler) drainMiddleware(next bot.HandlerFunc) bot.HandlerFunc {
 
 // safeGo запускает fn в горутине с перехватом паник.
 // В drainMiddleware не участвует: фоновые ответы данные не пишут.
-func safeGo(log *zap.Logger, fn func()) {
+func (h *Handler) safeGo(fn func()) {
+	h.wg.Add(1)
+	h.activeHandlers.Add(1)
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				log.Error("паника в горутине",
+				h.log.Error("паника в горутине",
 					zap.Any("recover", r),
 					zap.Stack("stack"),
 				)
 			}
+			h.activeHandlers.Add(-1)
+			h.wg.Done()
 		}()
 		fn()
 	}()

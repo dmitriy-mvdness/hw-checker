@@ -102,6 +102,10 @@ func (f *Files) Remove(relPath string) error {
 	return os.Remove(filepath.Join(f.base, relPath))
 }
 
+// sanitize режет по рунам, а не по байтам: кириллица — 2 байта на символ,
+// байтовая обрезка могла расколоть букву (битый UTF-8 в имени файла).
+// После обрезки убираем хвостовые точки/пробелы: Windows их молча
+// отбрасывает, и имя на диске разошлось бы с путём, записанным в БД.
 func sanitize(s string) string {
 	if s == "" {
 		return ""
@@ -115,10 +119,12 @@ func sanitize(s string) string {
 	s = strings.Trim(s, ".")
 
 	const maxLen = 60
-	if len(s) > maxLen {
-		s = s[:maxLen]
+	r := []rune(s)
+	if len(r) > maxLen {
+		r = r[:maxLen]
 	}
-	return s
+	s = string(r)
+	return strings.TrimRight(s, ". ")
 }
 
 // loginFileMatches сообщает, является ли имя файла заявкой пользователя.
@@ -149,13 +155,18 @@ func (f *Files) LoginRequestExists(telegramID int64) (bool, error) {
 	}
 
 	cutoff := f.now().Add(-loginRequestTTL)
+	// Папку-дату сравниваем на уровне дней: полночь папки против now-30d
+	// «протушила» бы заявку до суток раньше срока. Точный TTL решает mtime.
+	cutoffDate := cutoff.Format("2006-01-02")
 
 	for _, d := range dates {
 		if !d.IsDir() {
 			continue
 		}
-		dirDate, perr := time.Parse("2006-01-02", d.Name())
-		if perr != nil || dirDate.Before(cutoff) {
+		if _, perr := time.Parse("2006-01-02", d.Name()); perr != nil {
+			continue
+		}
+		if d.Name() < cutoffDate {
 			continue
 		}
 
@@ -259,6 +270,9 @@ func (f *Files) SaveSupportText(req domain.SupportRequest) (string, error) {
 }
 
 // SaveSupportFile сохраняет файл-обращение.
+// Порядок: сначала вложение, потом info.txt. Наоборот — при ошибке
+// записи файла оставался info.txt, утверждающий, что вложение есть.
+// Если info.txt не записался — вложение удаляем, сирот не оставляем.
 func (f *Files) SaveSupportFile(req domain.SupportRequest, originalName string, data []byte) (string, error) {
 	ts := f.now().Format("2006-01-02_15-04-05")
 
@@ -268,12 +282,6 @@ func (f *Files) SaveSupportFile(req domain.SupportRequest, originalName string, 
 	relDir := filepath.Join("support", req.Reason,
 		fmt.Sprintf("%s_tg%d", ts, req.TelegramID))
 
-	infoContent := buildSupportText(req, originalName, f.now())
-	infoPath := filepath.Join(f.base, relDir, "info.txt")
-	if err := writeAtomic(infoPath, []byte(infoContent)); err != nil {
-		return "", err
-	}
-
 	base := strings.TrimSuffix(filepath.Base(originalName), origExt)
 	fileName := sanitize(base) + ext
 	if fileName == ext {
@@ -281,6 +289,13 @@ func (f *Files) SaveSupportFile(req domain.SupportRequest, originalName string, 
 	}
 	filePath := filepath.Join(f.base, relDir, fileName)
 	if err := writeAtomic(filePath, data); err != nil {
+		return "", err
+	}
+
+	infoContent := buildSupportText(req, originalName, f.now())
+	infoPath := filepath.Join(f.base, relDir, "info.txt")
+	if err := writeAtomic(infoPath, []byte(infoContent)); err != nil {
+		_ = os.Remove(filePath)
 		return "", err
 	}
 

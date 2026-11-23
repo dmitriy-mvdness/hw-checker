@@ -82,24 +82,15 @@ func (h *Handler) cbUserRequestCode(
 ) error {
 	parseMode := models.ParseModeHTML
 
-	// Уже вошёл — код не нужен.
-	student, err := h.svc.CurrentStudent(ctx, userID)
-	switch {
-	case err == nil:
-		text := fmt.Sprintf("ℹ️  <b>Ты уже авторизован</b>\n\n"+
-			"Сейчас активен аккаунт: <b>%s</b>\n\n"+
-			"Зочем тебе тогда код? 😀",
-			html.EscapeString(student.Name))
-		return h.editMessage(ctx, b, chatID, messageID, text, keyboard.MenuButton(), parseMode)
-
-	case !errors.Is(err, domain.ErrNotFound):
-		return fmt.Errorf("current student: %w", err)
-	}
-
 	// Если у юзера висит старая анкета в другом сообщении — удаляем его
 	// и чистим состояние. Иначе на старом сообщении остаётся активная
 	// «Отмена», которая убьёт новую анкету.
-	if old := h.states.Get(userID); old.MessageID > 0 && old.MessageID != messageID {
+	// Снимок снимаем ДО Clear и до всех проверок: callback.go чистит
+	// состояние только на back, поэтому сбросом владеет этот обработчик
+	// (иначе old.MessageID всегда 0 и удаление — мёртвый код).
+	old := h.states.Get(userID)
+	h.states.Clear(userID)
+	if old.MessageID > 0 && old.MessageID != messageID {
 		if err := h.deleteMessage(ctx, b, chatID, old.MessageID); err != nil {
 			h.log.Debug("не удалось удалить старое сообщение анкеты",
 				zap.Int64("user_id", userID),
@@ -108,7 +99,20 @@ func (h *Handler) cbUserRequestCode(
 			)
 		}
 	}
-	h.states.Clear(userID)
+
+	// Уже вошёл — код не нужен.
+	student, err := h.svc.CurrentStudent(ctx, userID)
+	switch {
+	case err == nil:
+		text := fmt.Sprintf("ℹ️  <b>Ты уже авторизован</b>\n\n"+
+			"Сейчас активен аккаунт: <b>%s</b>\n\n"+
+			"Зачем тебе тогда код? 😀",
+			html.EscapeString(student.Name))
+		return h.editMessage(ctx, b, chatID, messageID, text, keyboard.MenuButton(), parseMode)
+
+	case !errors.Is(err, domain.ErrNotFound):
+		return fmt.Errorf("current student: %w", err)
+	}
 
 	// Заявка уже есть — не плодим.
 	exists, err := h.svc.LoginRequestExists(userID)
@@ -135,7 +139,13 @@ func (h *Handler) cbUserRequestCode(
 	// Имя/username из Telegram — для .txt.
 	chat, err := b.GetChat(ctx, &bot.GetChatParams{ChatID: userID})
 	if err != nil {
-		return fmt.Errorf("get chat: %w", err)
+		// Ошибку не возвращаем наверх: там она только залогируется,
+		// а юзер увидит неизменный экран. Показываем понятный экран с «Назад».
+		h.log.Warn("не удалось получить чат для анкеты",
+			zap.Int64("user_id", userID), zap.Error(err))
+		text := "😕 <b>Не удалось получить данные чата</b>\n\nПопробуй ещё раз чуть позже."
+		return h.editMessage(ctx, b, chatID, messageID, text,
+			keyboard.AddBackButton(keyboard.Empty(), "auth_menu"), parseMode)
 	}
 	tgName := strings.TrimSpace(chat.FirstName + " " + chat.LastName)
 	username := chat.Username

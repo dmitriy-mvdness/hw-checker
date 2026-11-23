@@ -124,5 +124,22 @@ func buildDSN(path string, params ...string) string {
 		return path + "?" + extra
 	}
 
-	return "file:" + filepath.ToSlash(path) + "?" + extra
+	return "file:" + escapeDSNPath(filepath.ToSlash(path)) + "?" + extra
+}
+
+// escapeDSNPath кодирует символы, ломающие URI: пробел, '?', '#', '%'
+// и управляющие. Без этого путь вида C:\Users\John Doe\... открывал не
+// тот файл: '?' раньше времени начинал query, '%' — escape-префикс.
+// Обычные пути (без спецсимволов) не меняются — DSN-тесты те же.
+func escapeDSNPath(path string) string {
+	var b strings.Builder
+	for i := 0; i < len(path); i++ {
+		c := path[i]
+		if c == '%' || c == '?' || c == '#' || c == ' ' || c < 0x20 || c == 0x7F {
+			fmt.Fprintf(&b, "%%%02X", c)
+		} else {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
 }

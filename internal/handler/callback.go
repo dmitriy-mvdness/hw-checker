@@ -57,19 +57,27 @@ func (h *Handler) handleCallback(
 		data == keyboard.CbRegConfirm ||
 		data == keyboard.CbRegCancel
 
+	// Состояние читаем один раз: alert в answer и блокировка ниже должны
+	// опираться на один и тот же снимок, без гонки между двумя чтениями.
+	waitingCode := h.states.IsWaitingCode(userID)
+	waitingReg := h.states.IsWaitingReg(userID)
+
 	// 1. СРАЗУ отвечаем на callback, чтобы уложиться в таймаут Telegram.
-	safeGo(h.log, func() {
+	// Ответ ровно один: Telegram показывает только первый answer на query,
+	// второй — лишняя сетевая трата и мусор в логах.
+	h.safeGo(func() {
 		params := &bot.AnswerCallbackQueryParams{CallbackQueryID: update.CallbackQuery.ID}
 
-		waitingCode := h.states.IsWaitingCode(userID)
-		waitingReg := h.states.IsWaitingReg(userID)
-
-		if waitingCode && !isBack && !isRequestCode {
+		switch {
+		case waitingCode && !isBack && !isRequestCode:
 			params.Text = "Сначала введи код или нажми «Назад»"
 			params.ShowAlert = true
-		}
-		if waitingReg && !isRegRoute && !isBack && !isRequestCode {
+		case waitingReg && !isRegRoute && !isBack && !isRequestCode:
 			params.Text = "Сначала заверши проверку или нажми «Отмена»"
+			params.ShowAlert = true
+		case isRegRoute && !waitingReg:
+			// Кнопка анкеты без активной сессии (перезапуск бота, старое сообщение).
+			params.Text = "Сессия истекла. Начни заново."
 			params.ShowAlert = true
 		}
 
@@ -88,27 +96,21 @@ func (h *Handler) handleCallback(
 	messageID := update.CallbackQuery.Message.Message.ID
 
 	// Блокировка основной логики.
-	waitingCode := h.states.IsWaitingCode(userID)
-	waitingReg := h.states.IsWaitingReg(userID)
-
 	blocked := (waitingCode && !isBack && !isRequestCode) ||
 		(waitingReg && !isRegRoute && !isBack && !isRequestCode)
 	if blocked {
 		return
 	}
 
+	// Alert «Сессия истекла» уже отправлен в пункте 1 — здесь только выходим.
 	if isRegRoute && !waitingReg {
-		safeGo(h.log, func() {
-			_, _ = b.AnswerCallbackQuery(ctx, &bot.AnswerCallbackQueryParams{
-				CallbackQueryID: update.CallbackQuery.ID,
-				Text:            "Сессия истекла. Начни заново.",
-				ShowAlert:       true,
-			})
-		})
 		return
 	}
 
-	if isBack || isRequestCode {
+	// Clear только на back. Для request_code сброс делает cbUserRequestCode:
+	// сначала снимает старую сессию (чтобы удалить старое сообщение анкеты),
+	// потом чистит. Если чистить здесь — old.MessageID всегда 0, и cleanup мёртв.
+	if isBack {
 		h.states.Clear(userID)
 	}
 

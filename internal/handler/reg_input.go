@@ -267,9 +267,9 @@ func (h *Handler) cbRegConfirm(
 		"(настройка «Кто может отправлять сообщения» → «Все»).\n\n"
 
 	if h.cfg.SupportUsername != "" {
+		u := html.EscapeString(h.cfg.SupportUsername)
 		text += fmt.Sprintf("Или добавь преподавателя в контакты: "+
-			"<a href=\"https://t.me/%s\">@%s</a>\n\n",
-			h.cfg.SupportUsername, h.cfg.SupportUsername)
+			"<a href=\"https://t.me/%s\">@%s</a>\n", u, u)
 	}
 
 	text += "😟 Иначе тебе не смогут прислать код..."
