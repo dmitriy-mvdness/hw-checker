@@ -568,6 +568,12 @@ func (s *Service) StreamForGroup(group string) string {
 	return s.identity.StreamForGroup(group)
 }
 
+// Тип DuplicateInfo для удобной работы с SubmitVerificationRequest
+type DuplicateInfo struct {
+	PersonalCode string
+	StudentName  string
+}
+
 // SubmitVerificationRequest сверяет введённые данные с индексом,
 // собирает .txt и сохраняет заявку. Всегда сохраняет (даже score=1) —
 // препод сам решает, кому отвечать.
@@ -579,18 +585,44 @@ func (s *Service) SubmitVerificationRequest(
 	match := s.identity.Find(data.FirstName, data.LastName, data.Group)
 	stream := s.identity.StreamForGroup(data.Group)
 
-	content := buildVerificationText(userID, data, match, stream, time.Now())
-
-	if _, err := s.files.SaveLoginRequest(userID, match.Score, content); err != nil {
-		return VerificationResult{}, err
+	// Проверяем дубль: если score=3 и хотя бы один совпавший уже авторизован
+	var duplicateInfo *DuplicateInfo
+	if match.Score == 3 {
+		for _, st := range match.Exact {
+			if st.PersonalCode == "" {
+				continue
+			}
+			exists, err := s.accounts.ExistsByPersonalCode(ctx, st.PersonalCode)
+			if err != nil {
+				s.log.Warn("не удалось проверить дубль по personal_code",
+					zap.String("personal_code", st.PersonalCode),
+					zap.Error(err),
+				)
+				continue
+			}
+			if exists {
+				// Ищем telegram_id этого аккаунта для отчёта
+				duplicateInfo = &DuplicateInfo{
+					PersonalCode: st.PersonalCode,
+					StudentName:  st.FullName,
+				}
+				// Пробуем найти telegram_id — это опционально для отчёта
+				break
+			}
+		}
 	}
 
+	content := buildVerificationText(userID, data, match, stream, time.Now(), duplicateInfo)
+	duplicate := duplicateInfo != nil
+	if _, err := s.files.SaveLoginRequest(userID, match.Score, duplicate, content); err != nil {
+		return VerificationResult{}, err
+	}
 	s.log.Info("заявка на код сохранена",
 		zap.Int64("user_id", userID),
 		zap.Int("score", match.Score),
+		zap.Bool("duplicate", duplicate),
 		zap.String("group", data.Group),
 	)
-
 	return VerificationResult{Score: match.Score, Stream: stream, Match: match}, nil
 }
 
@@ -601,6 +633,7 @@ func buildVerificationText(
 	match identity.Match,
 	stream string,
 	now time.Time,
+	dup *DuplicateInfo,
 ) string {
 	var b strings.Builder
 
@@ -608,8 +641,20 @@ func buildVerificationText(
 	b.WriteString(fmt.Sprintf("Оценка: %d/3\n", match.Score))
 	b.WriteString("Дата: ")
 	b.WriteString(now.Format("2006-01-02 15:04:05"))
-	b.WriteString("\n\n")
+	b.WriteString("\n")
 
+	if dup != nil {
+		b.WriteString("\n")
+		b.WriteString("⚠️ ДУБЛЬ: студент с этими данными УЖЕ авторизован в системе\n")
+		b.WriteString("   Код студента: ")
+		b.WriteString(dup.PersonalCode)
+		b.WriteString("\n")
+		b.WriteString("   Имя в БД: ")
+		b.WriteString(dup.StudentName)
+		b.WriteString("\n")
+	}
+
+	b.WriteString("\n")
 	b.WriteString("Заявленные данные:\n")
 	b.WriteString("  Имя: ")
 	b.WriteString(data.FirstName)

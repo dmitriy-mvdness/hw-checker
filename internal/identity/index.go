@@ -21,10 +21,11 @@ type Match struct {
 }
 
 type Student struct {
-	Code      int64
-	FirstName string // нормализованное — только для сравнения в Find
-	LastName  string // нормализованное — только для сравнения в Find
-	FullName  string // оригинальное «Фамилия Имя» из БД — для .txt и логов
+	Code         int64
+	PersonalCode string // код из 1С — для проверки дублей
+	FirstName    string // нормализованное — только для сравнения в Find
+	LastName     string // нормализованное — только для сравнения в Find
+	FullName     string // оригинальное «Фамилия Имя» из БД — для .txt и логов
 }
 
 type indexData struct {
@@ -67,25 +68,23 @@ func (i *Index) Reload(ctx context.Context) error {
 
 func (i *Index) build(ctx context.Context) (*indexData, error) {
 	rows, err := i.db.QueryContext(ctx,
-		`SELECT s.code, s.name, g.name, COALESCE(st.name, '')
-FROM students s
-JOIN "groups" g       ON g.code = s.group_code
-LEFT JOIN streams st  ON st.code = g.stream_code`)
+		`SELECT s.code, s.name, s.personal_code, g.name, COALESCE(st.name, '')
+        FROM students s
+        JOIN "groups" g       ON g.code = s.group_code
+        LEFT JOIN streams st  ON st.code = g.stream_code`)
 	if err != nil {
 		return nil, fmt.Errorf("identity: query students: %w", err)
 	}
 	defer rows.Close()
-
 	d := &indexData{
 		byGroup:       make(map[string][]Student),
 		streamByGroup: make(map[string]string),
 	}
 	groupsSet := make(map[string]bool)
-
 	for rows.Next() {
 		var code int64
-		var fullName, groupName, streamName string
-		if err := rows.Scan(&code, &fullName, &groupName, &streamName); err != nil {
+		var fullName, personalCode, groupName, streamName string
+		if err := rows.Scan(&code, &fullName, &personalCode, &groupName, &streamName); err != nil {
 			return nil, fmt.Errorf("identity: scan student: %w", err)
 		}
 		parts := strings.Fields(fullName)
@@ -100,15 +99,15 @@ LEFT JOIN streams st  ON st.code = g.stream_code`)
 		}
 		last := normalizeName(parts[0])
 		first := normalizeName(parts[1])
-
 		if groupName == "" {
 			continue
 		}
 		d.byGroup[groupName] = append(d.byGroup[groupName], Student{
-			Code:      code,
-			FirstName: first,
-			LastName:  last,
-			FullName:  fullName,
+			Code:         code,
+			PersonalCode: personalCode,
+			FirstName:    first,
+			LastName:     last,
+			FullName:     fullName,
 		})
 		if _, ok := d.streamByGroup[groupName]; !ok {
 			d.streamByGroup[groupName] = streamName

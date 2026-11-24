@@ -128,17 +128,29 @@ func sanitize(s string) string {
 }
 
 // loginFileMatches сообщает, является ли имя файла заявкой пользователя.
-// Поддерживает два формата:
-//   - новый: <score>-3_tg<ID>.txt (префикс со score);
-//   - старый: tg<ID>.txt (без префикса, обратная совместимость).
-//
-// Строгий суффикс _tg<ID>.txt отсекает ложные совпадения вроде xtg123.txt.
+// Поддерживает три формата:
+//   - <score>-3_tg<ID>_DUPLICATE.txt (префикс со score + DUBLICATE);
+//   - <score>-3_tg<ID>.txt (префикс со score);
+//   - tg<ID>.txt (без префикса, обратная совместимость).
 func loginFileMatches(name string, telegramID int64) bool {
-	suffix := fmt.Sprintf("tg%d.txt", telegramID)
-	if name == suffix {
+	if !strings.HasSuffix(name, ".txt") {
+		return false
+	}
+	nameNoExt := strings.TrimSuffix(name, ".txt")
+	base := fmt.Sprintf("tg%d", telegramID)
+	// базовый, минимальный: tg<ID>.txt
+	if nameNoExt == base {
 		return true
 	}
-	return strings.HasSuffix(name, "_"+suffix)
+	// по умолчанию:<score>-3_tg<ID>.txt
+	if strings.HasSuffix(nameNoExt, "_"+base) {
+		return true
+	}
+	// ток в опредленной ситуации: <score>-3_tg<ID>_DUPLICATE.txt
+	if strings.HasSuffix(nameNoExt, "_"+base+"_DUPLICATE") {
+		return true
+	}
+	return false
 }
 
 // LoginRequestExists — есть ли у пользователя АКТИВНЫЙ запрос кода.
@@ -205,15 +217,24 @@ func (f *Files) LoginRequestExists(telegramID int64) (bool, error) {
 //
 // Один пользователь — один активный файл: антиспам не даёт создать
 // второй, пока не истёк loginRequestTTL.
-func (f *Files) SaveLoginRequest(telegramID int64, score int, content string) (string, error) {
+func (f *Files) SaveLoginRequest(telegramID int64, score int, duplicate bool, content string) (string, error) {
 	if score < 1 || score > 3 {
 		score = 1
 	}
 	date := f.now().Format("2006-01-02")
 	relDir := filepath.Join("support", "login", date)
-	relPath := filepath.Join(relDir, fmt.Sprintf("%d-3_tg%d.txt", score, telegramID))
+	suffix := "DUPLICATE"
+	if !duplicate {
+		suffix = ""
+	}
+	var fileName string
+	if suffix == "" {
+		fileName = fmt.Sprintf("%d-3_tg%d.txt", score, telegramID)
+	} else {
+		fileName = fmt.Sprintf("%d-3_tg%d_%s.txt", score, telegramID, suffix)
+	}
+	relPath := filepath.Join(relDir, fileName)
 	absPath := filepath.Join(f.base, relPath)
-
 	if err := writeAtomic(absPath, []byte(content)); err != nil {
 		return "", err
 	}

@@ -269,7 +269,7 @@ func (h *Handler) cbRegConfirm(
 	if h.cfg.SupportUsername != "" {
 		u := html.EscapeString(h.cfg.SupportUsername)
 		text += fmt.Sprintf("Или добавь преподавателя в контакты: "+
-			"<a href=\"https://t.me/%s\">@%s</a>\n", u, u)
+			"<b><a href=\"https://t.me/%s\">@%s</a>\n\n</b>", u, u)
 	}
 
 	text += "😟 Иначе тебе не смогут прислать код..."

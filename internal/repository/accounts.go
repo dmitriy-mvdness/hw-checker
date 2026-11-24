@@ -88,3 +88,21 @@ func (r *Accounts) DeleteByTelegramID(ctx context.Context, telegramID int64) err
 	}
 	return nil
 }
+
+// ExistsByPersonalCode проверяет существует ли аккаунт по персональному коду.
+func (r *Accounts) ExistsByPersonalCode(ctx context.Context, personalCode string) (bool, error) {
+	if personalCode == "" {
+		return false, nil
+	}
+	var exists int
+	err := r.db.QueryRowContext(ctx,
+		`SELECT 1 FROM accounts WHERE personal_code = ?`, personalCode,
+	).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("check account by personal_code %q: %w", personalCode, err)
+	}
+	return true, nil
+}

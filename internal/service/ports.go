@@ -16,6 +16,7 @@ type AccountRepository interface {
 	GetByTelegramID(ctx context.Context, telegramID int64) (domain.Account, error)
 	Create(ctx context.Context, telegramID int64, personalCode string) error
 	DeleteByTelegramID(ctx context.Context, telegramID int64) error
+	ExistsByPersonalCode(ctx context.Context, personalCode string) (bool, error)
 }
 
 // StudentRepository — доступ к студентам из snapshot.db.
@@ -51,7 +52,7 @@ type FileStorage interface {
 	Remove(relPath string) error
 
 	LoginRequestExists(telegramID int64) (bool, error)
-	SaveLoginRequest(telegramID int64, score int, content string) (string, error)
+	SaveLoginRequest(telegramID int64, score int, duplicate bool, content string) (string, error)
 	RemoveLoginRequest(telegramID int64) error
 
 	SaveSupportText(req domain.SupportRequest) (string, error)

@@ -25,9 +25,10 @@ import (
 type fakeAccounts struct {
 	mu sync.Mutex
 
-	getFn    func(ctx context.Context, id int64) (domain.Account, error)
-	createFn func(ctx context.Context, id int64, code string) error
-	deleteFn func(ctx context.Context, id int64) error
+	existsByCodeFn func(ctx context.Context, code string) (bool, error)
+	getFn          func(ctx context.Context, id int64) (domain.Account, error)
+	createFn       func(ctx context.Context, id int64, code string) error
+	deleteFn       func(ctx context.Context, id int64) error
 
 	// Журналы вызовов.
 	created    []createAccountCall
@@ -299,7 +300,7 @@ type fakeFiles struct {
 	saveHomeworkFn       func(student domain.Student, theme domain.Theme, attempt int, originalName string, data []byte) (string, error)
 	removeFn             func(relPath string) error
 	loginRequestExistsFn func(telegramID int64) (bool, error)
-	saveLoginRequestFn   func(telegramID int64, score int, content string) (string, error)
+	saveLoginRequestFn   func(telegramID int64, score int, duplicate bool, content string) (string, error)
 	removeLoginRequestFn func(telegramID int64) error
 	saveSupportTextFn    func(req domain.SupportRequest) (string, error)
 	saveSupportFileFn    func(req domain.SupportRequest, originalName string, data []byte) (string, error)
@@ -334,9 +335,9 @@ func (f *fakeFiles) LoginRequestExists(telegramID int64) (bool, error) {
 	return false, nil
 }
 
-func (f *fakeFiles) SaveLoginRequest(telegramID int64, score int, content string) (string, error) {
+func (f *fakeFiles) SaveLoginRequest(telegramID int64, score int, duplicate bool, content string) (string, error) {
 	if f.saveLoginRequestFn != nil {
-		return f.saveLoginRequestFn(telegramID, score, content)
+		return f.saveLoginRequestFn(telegramID, score, duplicate, content)
 	}
 	return "support/login/2024-01-01/3-3_tg1.txt", nil
 }
@@ -500,4 +501,11 @@ func newTestService(cfg ServiceConfig) (*Service, *fakeBundle) {
 	)
 
 	return svc, b
+}
+
+func (f *fakeAccounts) ExistsByPersonalCode(ctx context.Context, code string) (bool, error) {
+	if f.existsByCodeFn != nil {
+		return f.existsByCodeFn(ctx, code)
+	}
+	return false, nil
 }
