@@ -161,6 +161,14 @@ func (s *Service) SubmitHomework(
 		return domain.Submission{}, domain.ErrFileTooLarge
 	}
 
+	status, err := s.themeStatus(ctx, userID, student, themeCode)
+	if err != nil {
+		return domain.Submission{}, err
+	}
+	if status == domain.ReviewAccepted {
+		return domain.Submission{}, domain.ErrThemeAccepted
+	}
+
 	count, err := s.submissions.CountByTheme(ctx, student.Code, themeCode)
 	if err != nil {
 		return domain.Submission{}, err
@@ -168,8 +176,8 @@ func (s *Service) SubmitHomework(
 	if count >= s.maxSubmissions {
 		return domain.Submission{}, domain.ErrTooManyAttempts
 	}
-	attempt := count + 1
 
+	attempt := count + 1
 	relPath, err := s.files.SaveHomework(student, theme, attempt, originalName, data)
 	if err != nil {
 		return domain.Submission{}, err
@@ -181,6 +189,7 @@ func (s *Service) SubmitHomework(
 		Attempt:      attempt,
 		FilePath:     relPath,
 		OriginalName: originalName,
+		ReviewStatus: domain.ReviewSubmitted,
 	}
 	id, err := s.submissions.Create(ctx, sub)
 	if err != nil {
@@ -195,7 +204,6 @@ func (s *Service) SubmitHomework(
 		return domain.Submission{}, err
 	}
 	sub.ID = id
-
 	return sub, nil
 }
 
@@ -257,18 +265,46 @@ func (s *Service) Logout(ctx context.Context, userID int64) error {
 	return s.accounts.DeleteByTelegramID(ctx, userID)
 }
 
-// mergeLegacySubmitted доливает сдачи старого бота.
-func (s *Service) mergeLegacySubmitted(
+// themeStatus — текущий статус темы: вердикт по последней своей попытке,
+// либо accepted для legacy-сдачи, если своих сдач нет.
+func (s *Service) themeStatus(
+	ctx context.Context,
+	userID int64,
+	student domain.Student,
+	themeCode string,
+) (domain.ReviewStatus, error) {
+	statuses, err := s.submissions.LatestStatusByThemeCodes(ctx, student.Code, []string{themeCode})
+	if err != nil {
+		return domain.ReviewNone, err
+	}
+	s.mergeLegacyAccepted(ctx, userID, student.PersonalCode, statuses, []string{themeCode})
+	return statuses[themeCode], nil
+}
+
+// mergeLegacyAccepted проставляет accepted темам, сданным в старой системе.
+// Legacy спрашивается только про темы без своих сдач (ReviewNone):
+// если свои сдачи есть, вердикт по последней попытке важнее legacy.
+// Ошибка legacy — Warn, операцию не роняем (как и на экранах).
+func (s *Service) mergeLegacyAccepted(
 	ctx context.Context,
 	userID int64,
 	personalCode string,
-	submitted map[string]bool,
+	statuses map[string]domain.ReviewStatus,
 	themeCodes []string,
 ) {
 	if s.legacy == nil || len(themeCodes) == 0 {
 		return
 	}
-	legacy, err := s.legacy.SubmittedThemeCodes(ctx, personalCode, themeCodes)
+	var missing []string
+	for _, code := range themeCodes {
+		if statuses[code] == domain.ReviewNone {
+			missing = append(missing, code)
+		}
+	}
+	if len(missing) == 0 {
+		return
+	}
+	legacy, err := s.legacy.SubmittedThemeCodes(ctx, personalCode, missing)
 	if err != nil {
 		s.log.Warn("не удалось прочитать исторические сдачи",
 			zap.Int64("user_id", userID),
@@ -277,7 +313,7 @@ func (s *Service) mergeLegacySubmitted(
 		return
 	}
 	for code := range legacy {
-		submitted[code] = true
+		statuses[code] = domain.ReviewAccepted
 	}
 }
 
@@ -296,7 +332,6 @@ func (s *Service) Themes(ctx context.Context, userID int64, subjectCode int64) (
 	if err != nil {
 		return nil, err
 	}
-
 	themes, err := s.homework.ListThemes(ctx, student.Code, subjectCode)
 	if err != nil {
 		return nil, err
@@ -304,22 +339,18 @@ func (s *Service) Themes(ctx context.Context, userID int64, subjectCode int64) (
 	if len(themes) == 0 {
 		return themes, nil
 	}
-
 	codes := make([]string, len(themes))
 	for i, t := range themes {
 		codes[i] = t.Code
 	}
-
-	submitted, err := s.submissions.SubmittedThemeCodes(ctx, student.Code, codes)
+	statuses, err := s.submissions.LatestStatusByThemeCodes(ctx, student.Code, codes)
 	if err != nil {
 		return nil, err
 	}
-	s.mergeLegacySubmitted(ctx, userID, student.PersonalCode, submitted, codes)
-
+	s.mergeLegacyAccepted(ctx, userID, student.PersonalCode, statuses, codes)
 	for i := range themes {
-		themes[i].Submitted = submitted[themes[i].Code]
+		themes[i].Status = statuses[themes[i].Code]
 	}
-
 	return themes, nil
 }
 
@@ -333,17 +364,11 @@ func (s *Service) Theme(ctx context.Context, userID int64, themeCode string) (do
 	if err != nil {
 		return domain.Theme{}, err
 	}
-
-	submitted := map[string]bool{}
-	newSub, err := s.submissions.SubmittedThemeCodes(ctx, student.Code, []string{theme.Code})
-	if err == nil {
-		for code := range newSub {
-			submitted[code] = true
-		}
+	status, err := s.themeStatus(ctx, userID, student, theme.Code)
+	if err != nil {
+		return domain.Theme{}, err
 	}
-	s.mergeLegacySubmitted(ctx, userID, student.PersonalCode, submitted, []string{theme.Code})
-	theme.Submitted = submitted[theme.Code]
-
+	theme.Status = status
 	return theme, nil
 }
 
@@ -353,7 +378,6 @@ func (s *Service) SubmissionSummaries(ctx context.Context, userID int64) ([]doma
 	if err != nil {
 		return nil, err
 	}
-
 	themes, err := s.homework.ListAllThemesByStudent(ctx, student.Code)
 	if err != nil {
 		return nil, err
@@ -361,24 +385,19 @@ func (s *Service) SubmissionSummaries(ctx context.Context, userID int64) ([]doma
 	if len(themes) == 0 {
 		return nil, nil
 	}
-
 	codes := make([]string, len(themes))
 	for i, t := range themes {
 		codes[i] = t.Code
 	}
-
 	attempts, err := s.submissions.AttemptsByThemeCodes(ctx, student.Code, codes)
 	if err != nil {
 		return nil, err
 	}
-
-	submitted := make(map[string]bool, len(codes))
-	for code, n := range attempts {
-		if n > 0 {
-			submitted[code] = true
-		}
+	statuses, err := s.submissions.LatestStatusByThemeCodes(ctx, student.Code, codes)
+	if err != nil {
+		return nil, err
 	}
-	s.mergeLegacySubmitted(ctx, userID, student.PersonalCode, submitted, codes)
+	s.mergeLegacyAccepted(ctx, userID, student.PersonalCode, statuses, codes)
 
 	result := make([]domain.SubmissionSummary, 0, len(themes))
 	for _, t := range themes {
@@ -388,7 +407,7 @@ func (s *Service) SubmissionSummaries(ctx context.Context, userID int64) ([]doma
 			ThemeCode:   t.Code,
 			ThemeName:   t.Name,
 			Attempts:    attempts[t.Code],
-			Submitted:   submitted[t.Code],
+			Status:      statuses[t.Code],
 		})
 	}
 	return result, nil

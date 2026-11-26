@@ -42,6 +42,7 @@ CREATE TABLE submissions (
     file_path     TEXT     NOT NULL,
     original_name TEXT     NOT NULL,
     created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    review_status INTEGER  NOT NULL DEFAULT 1 CHECK (review_status IN (1, 2, 3)),
     UNIQUE (student_code, theme_code, attempt)
 );
 

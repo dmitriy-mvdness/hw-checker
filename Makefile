@@ -27,6 +27,7 @@ TEST_PKGS = \
 	./internal/network/... \
 	./internal/ratelimit/... \
 	./internal/repository/... \
+	./internal/review/... \
 	./internal/service/... \
 	./internal/session/... \
 	./internal/storage/... \

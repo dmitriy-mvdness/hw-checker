@@ -4,6 +4,8 @@ package domain
 
 import (
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 )
 
@@ -16,7 +18,47 @@ var (
 	ErrFileTooLarge         = errors.New("файл слишком большой")
 	ErrTooManyAttempts      = errors.New("достигнут лимит попыток")
 	ErrSupportRequestExists = errors.New("запрос уже отправлен")
+	ErrThemeAccepted        = errors.New("тема уже принята, пересдача закрыта")
 )
+
+// ReviewStatus — статус проверки сдачи. Это не оценка:
+// только «проверено / не проверено» и «годится / не годится».
+type ReviewStatus int
+
+const (
+	ReviewNone      ReviewStatus = 0 // нет сдачи (в БД не хранится)
+	ReviewSubmitted ReviewStatus = 1 // сдано, не проверено
+	ReviewRejected  ReviewStatus = 2 // проверено, не годится — пересдать
+	ReviewAccepted  ReviewStatus = 3 // проверено, годится — тема закрыта
+)
+
+func (s ReviewStatus) String() string {
+	switch s {
+	case ReviewSubmitted:
+		return "submitted"
+	case ReviewRejected:
+		return "rejected"
+	case ReviewAccepted:
+		return "accepted"
+	default:
+		return "pending"
+	}
+}
+
+// ParseReviewStatus разбирает статус из слова или числа.
+// "0"/"pending" намеренно не принимается: отсутствие сдачи нельзя выставить.
+func ParseReviewStatus(v string) (ReviewStatus, error) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "submitted":
+		return ReviewSubmitted, nil
+	case "2", "rejected":
+		return ReviewRejected, nil
+	case "3", "accepted":
+		return ReviewAccepted, nil
+	}
+	return ReviewNone, fmt.Errorf(
+		"недопустимый статус %q: ожидается submitted/rejected/accepted или 1/2/3", v)
+}
 
 // Причины обращения в поддержку.
 const (
@@ -58,7 +100,7 @@ type Theme struct {
 	SubjectName string
 	SubjectCode int64
 	HasHomework bool
-	Submitted   bool
+	Status      ReviewStatus // статус последней попытки; ReviewNone — не сдано
 }
 
 // Submission — запись о сдаче в storage.db, таблица submissions.
@@ -70,6 +112,7 @@ type Submission struct {
 	FilePath     string // относительно HOMEWORK_DIR
 	OriginalName string
 	CreatedAt    time.Time
+	ReviewStatus ReviewStatus
 }
 
 // SubmissionSummary — тема студента и количество попыток по ней.
@@ -81,14 +124,8 @@ type SubmissionSummary struct {
 	SubjectName string
 	ThemeCode   string
 	ThemeName   string
-
-	// Attempts — попытки в НОВОМ боте. Лимит MAX_SUBMISSIONS_PER_THEME
-	// применяется именно к ним. Legacy-сдачи сюда не входят.
-	Attempts int
-
-	// Submitted — true, если тема сдана в новом боте ИЛИ в старом.
-	// Используется для иконки 🟢 и прогресса на экране «Мои сдачи».
-	Submitted bool
+	Attempts    int
+	Status      ReviewStatus
 }
 
 // SupportReasonTitle возвращает человекочитаемое название причины.

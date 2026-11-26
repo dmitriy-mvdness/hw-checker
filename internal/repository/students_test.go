@@ -70,3 +70,28 @@ func TestStudents_GetByPersonalCode_GroupWithoutStream(t *testing.T) {
 	assert.Equal(t, "ПИ-21", student.GroupName)
 	assert.Empty(t, student.StreamName)
 }
+
+func TestStudents_ListByCodes(t *testing.T) {
+	db := newSnapshotDB(t)
+	insertStream(t, db, 1, "Поток А")
+	insertGroup(t, db, 10, "ПИ-21", 1)
+	insertStudent(t, db, 42, "Иванов Иван", "CODE-1", sql.NullInt64{Int64: 10, Valid: true})
+	insertStudent(t, db, 43, "Петров Пётр", "CODE-2", sql.NullInt64{Int64: 10, Valid: true})
+	r := NewStudents(db)
+	got, err := r.ListByCodes(newTestCtx(), []int64{42, 999})
+	require.NoError(t, err)
+	require.Len(t, got, 1, "отсутствующий код не должен попадать в результат")
+	assert.Equal(t, int64(42), got[0].Code)
+	assert.Equal(t, "Иванов Иван", got[0].Name)
+	assert.Equal(t, "CODE-1", got[0].PersonalCode)
+	assert.Equal(t, "ПИ-21", got[0].GroupName)
+	assert.Equal(t, "Поток А", got[0].StreamName)
+}
+
+func TestStudents_ListByCodes_Empty(t *testing.T) {
+	db := newSnapshotDB(t)
+	r := NewStudents(db)
+	got, err := r.ListByCodes(newTestCtx(), nil)
+	require.NoError(t, err)
+	assert.Empty(t, got)
+}

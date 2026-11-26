@@ -168,10 +168,9 @@ type fakeSubmissions struct {
 
 	countFn                func(ctx context.Context, studentCode int64, themeCode string) (int, error)
 	createFn               func(ctx context.Context, sub domain.Submission) (int64, error)
-	submittedThemeCodesFn  func(ctx context.Context, studentCode int64, themeCodes []string) (map[string]bool, error)
+	latestStatusFn         func(ctx context.Context, studentCode int64, themeCodes []string) (map[string]domain.ReviewStatus, error)
 	attemptsByThemeCodesFn func(ctx context.Context, studentCode int64, themeCodes []string) (map[string]int, error)
 
-	// Журнал созданных сдач.
 	createdSubs []domain.Submission
 }
 
@@ -186,18 +185,17 @@ func (f *fakeSubmissions) Create(ctx context.Context, sub domain.Submission) (in
 	f.mu.Lock()
 	f.createdSubs = append(f.createdSubs, sub)
 	f.mu.Unlock()
-
 	if f.createFn != nil {
 		return f.createFn(ctx, sub)
 	}
 	return 1, nil
 }
 
-func (f *fakeSubmissions) SubmittedThemeCodes(ctx context.Context, studentCode int64, themeCodes []string) (map[string]bool, error) {
-	if f.submittedThemeCodesFn != nil {
-		return f.submittedThemeCodesFn(ctx, studentCode, themeCodes)
+func (f *fakeSubmissions) LatestStatusByThemeCodes(ctx context.Context, studentCode int64, themeCodes []string) (map[string]domain.ReviewStatus, error) {
+	if f.latestStatusFn != nil {
+		return f.latestStatusFn(ctx, studentCode, themeCodes)
 	}
-	return map[string]bool{}, nil
+	return map[string]domain.ReviewStatus{}, nil
 }
 
 func (f *fakeSubmissions) AttemptsByThemeCodes(ctx context.Context, studentCode int64, themeCodes []string) (map[string]int, error) {

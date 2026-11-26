@@ -6,8 +6,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
 
 	"github.com/dmitriy-mvdness/hw-checker/internal/domain"
+	"github.com/dmitriy-mvdness/hw-checker/internal/utils"
 )
 
 // Homework читает предметы и темы из snapshot.db для экранов сдачи ДЗ.
@@ -55,24 +58,23 @@ func (r *Homework) ListSubjects(ctx context.Context, studentCode int64) ([]domai
 func (r *Homework) ListThemes(ctx context.Context, studentCode, subjectCode int64) ([]domain.Theme, error) {
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT t.code, t.name, COALESCE(subj.name, ''), t.subject_code, COALESCE(t.has_homework, 0)
-	 FROM themes t
-	 LEFT JOIN subjects subj ON subj.code = t.subject_code
-	 WHERE t.subject_code = ?
-	   AND COALESCE(t.has_homework, 0) = 1
-	   AND EXISTS (
-	       SELECT 1
-	       FROM students s
-	       JOIN "groups" g         ON g.code = s.group_code
-	       JOIN stream_subjects ss ON ss.stream_code = g.stream_code
-	       WHERE s.code = ? AND ss.subject_code = t.subject_code
-	   )
-	 ORDER BY t.name`, subjectCode, studentCode,
+		 FROM themes t
+		 LEFT JOIN subjects subj ON subj.code = t.subject_code
+		 WHERE t.subject_code = ?
+		   AND COALESCE(t.has_homework, 0) = 1
+		   AND EXISTS (
+		       SELECT 1
+		       FROM students s
+		       JOIN "groups" g         ON g.code = s.group_code
+		       JOIN stream_subjects ss ON ss.stream_code = g.stream_code
+		       WHERE s.code = ? AND ss.subject_code = t.subject_code
+		   )
+		 ORDER BY t.name`, subjectCode, studentCode,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("list themes: %w", err)
 	}
 	defer rows.Close()
-
 	var themes []domain.Theme
 	for rows.Next() {
 		var t domain.Theme
@@ -84,6 +86,9 @@ func (r *Homework) ListThemes(ctx context.Context, studentCode, subjectCode int6
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate themes: %w", err)
 	}
+	sort.Slice(themes, func(i, j int) bool {
+		return utils.NaturalLess(themes[i].Name, themes[j].Name)
+	})
 	return themes, nil
 }
 
@@ -141,7 +146,6 @@ func (r *Homework) ListAllThemesByStudent(ctx context.Context, studentCode int64
 		return nil, fmt.Errorf("list all themes by student: %w", err)
 	}
 	defer rows.Close()
-
 	var themes []domain.Theme
 	for rows.Next() {
 		var t domain.Theme
@@ -153,6 +157,13 @@ func (r *Homework) ListAllThemesByStudent(ctx context.Context, studentCode int64
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate themes: %w", err)
 	}
+
+	sort.Slice(themes, func(i, j int) bool {
+		if themes[i].SubjectCode != themes[j].SubjectCode {
+			return utils.NaturalLess(themes[i].SubjectName, themes[j].SubjectName)
+		}
+		return utils.NaturalLess(themes[i].Name, themes[j].Name)
+	})
 	return themes, nil
 }
 
@@ -175,4 +186,39 @@ func (r *Homework) ListAllHomeworkThemes(ctx context.Context) ([]string, error) 
 		codes = append(codes, c)
 	}
 	return codes, rows.Err()
+}
+
+// ThemesByCodes возвращает темы по кодам без фильтра по потоку и has_homework:
+// админ-списку нужно имя, даже если тема уже без ДЗ или пропала из потока.
+func (r *Homework) ThemesByCodes(ctx context.Context, codes []string) ([]domain.Theme, error) {
+	if len(codes) == 0 {
+		return nil, nil
+	}
+	placeholders := strings.Repeat("?,", len(codes))
+	placeholders = placeholders[:len(placeholders)-1]
+	args := make([]any, len(codes))
+	for i, c := range codes {
+		args[i] = c
+	}
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT t.code, t.name, COALESCE(subj.name, ''), t.subject_code, COALESCE(t.has_homework, 0)
+		 FROM themes t
+		 LEFT JOIN subjects subj ON subj.code = t.subject_code
+		 WHERE t.code IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("themes by codes: %w", err)
+	}
+	defer rows.Close()
+	var out []domain.Theme
+	for rows.Next() {
+		var t domain.Theme
+		if err := rows.Scan(&t.Code, &t.Name, &t.SubjectName, &t.SubjectCode, &t.HasHomework); err != nil {
+			return nil, fmt.Errorf("scan theme: %w", err)
+		}
+		out = append(out, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate themes: %w", err)
+	}
+	return out, nil
 }

@@ -62,7 +62,7 @@ func (h *Handler) handleDocument(
 
 	if int64(doc.FileSize) > h.svc.MaxFileSize() {
 		h.askFileAgain(ctx, b, userID, chatID, sess,
-			fmt.Sprintf("❌ <b>Файл слишком большой</b>\n\n"+
+			fmt.Sprintf("❌ <b>Файл слишком большой</b>\n"+
 				"Максимум — %d МБ. Сожми файл и отправь ещё раз.", h.svc.MaxFileSizeMB()))
 		return
 	}
@@ -144,7 +144,6 @@ func (h *Handler) handleDocument(
 			zap.Int("attempt", sub.Attempt),
 			zap.String("path", sub.FilePath),
 		)
-
 	case errors.Is(err, domain.ErrTooManyAttempts):
 		text := fmt.Sprintf("🚫 <b>Лимит попыток исчерпан</b>\n\n"+
 			"По этой теме уже %d сдачи. Если нужно исправить — напиши в поддержку.",
@@ -156,7 +155,18 @@ func (h *Handler) handleDocument(
 				zap.Error(eerr),
 			)
 		}
-
+	case errors.Is(err, domain.ErrThemeAccepted):
+		h.states.ClearLastTheme(userID)
+		text := "✅ <b>Тема уже принята</b>\n\n" +
+			"Работа проверена и принята — пересдача не нужна.\n" +
+			"Если нужно что-то исправить — напиши в поддержку."
+		markup := keyboard.AddBackButton(keyboard.Empty(), keyboard.CbHomework)
+		if eerr := h.editMessage(ctx, b, chatID, sess.MessageID, text, markup, models.ParseModeHTML); eerr != nil {
+			h.log.Warn("не удалось показать экран принятой темы",
+				zap.Int64("user_id", userID),
+				zap.Error(eerr),
+			)
+		}
 	case errors.Is(err, domain.ErrNotFound):
 		// ErrNotFound значит либо «аккаунт/студент пропал», либо
 		// «тема пропала» (если проверка до скачивания не сработала
@@ -181,7 +191,6 @@ func (h *Handler) handleDocument(
 				zap.Error(eerr),
 			)
 		}
-
 	default:
 		h.log.Error("ошибка сдачи работы",
 			zap.Int64("user_id", userID),
@@ -339,16 +348,10 @@ func (h *Handler) showThemeWithWarning(
 
 	text := h.themeScreenText(theme, count, h.svc.MaxSubmissions(), warning)
 	markup := keyboard.AddBackButton(keyboard.Empty(), keyboard.CallbackSubject(theme.SubjectCode, 0))
-
-	// Лимит мог закончиться между прошлым экраном и этим апдейтом —
-	// например, пока юзер отправлял файлы. Тогда в режим ожидания
-	// не возвращаемся, экран уже объяснил ситуацию. Состояние чистим:
-	// если юзер висел в StateWaitingFile по другой теме, он не должен
-	// залипнуть в старом режиме.
-	if count >= h.svc.MaxSubmissions() {
+	if theme.Status == domain.ReviewAccepted || count >= h.svc.MaxSubmissions() {
 		h.states.Clear(userID)
 		if eerr := h.editMessage(ctx, b, chatID, sess.MessageID, text, markup, models.ParseModeHTML); eerr != nil {
-			h.log.Warn("не удалось показать экран лимита",
+			h.log.Warn("не удалось показать экран закрытой темы",
 				zap.Int64("user_id", userID),
 				zap.Error(eerr),
 			)
@@ -382,22 +385,19 @@ func (h *Handler) showSubmitSuccess(
 	sub domain.Submission,
 ) {
 	tail := "Есть что сдать ещё? Жми «Сдать ещё» 👇"
-
 	kb := keyboard.Empty()
 
-	// Лимит попыток исчерпан — кнопку «Сдать ещё» не даём, это было бы враньё.
 	if sub.Attempt >= h.svc.MaxSubmissions() {
 		tail = "Это была последняя попытка. Если что-то пошло не так — напиши в поддержку."
 	} else {
-		// Ведём пользователя в общий список предметов, чтобы он мог
-		// выбрать другую тему или предмет для сдачи.
 		kb.InlineKeyboard = append(kb.InlineKeyboard, []models.InlineKeyboardButton{
 			{Text: "📤 Сдать ещё", CallbackData: keyboard.CbHomework},
 		})
 	}
 
 	text := fmt.Sprintf(
-		"✅ <b>Работа принята</b>\n\n"+
+		"✅ <b>Файл получен</b>\n\n"+
+			"<b>Статус:</b> на проверке\n"+
 			"<b>Попытка:</b> %d/%d\n"+
 			"<b>Файл:</b> <code>%s</code>\n\n"+
 			"🎉 %s\n\n"+
@@ -407,10 +407,7 @@ func (h *Handler) showSubmitSuccess(
 		pickKindWord(submitKindWords),
 		tail,
 	)
-
-	// Кнопка «Назад» теперь ведёт в главное меню, чтобы не дублировать «Сдать ещё».
 	markup := keyboard.AddBackButton(kb, keyboard.CbMainMenu)
-
 	if err := h.editMessage(ctx, b, chatID, sess.MessageID, text, markup, models.ParseModeHTML); err != nil {
 		h.log.Warn("не удалось показать экран успешной сдачи",
 			zap.Int64("student_code", sub.StudentCode),
@@ -541,7 +538,7 @@ func (h *Handler) handleOrphanUpdate(
 		)
 		return
 	}
-	if count >= h.svc.MaxSubmissions() {
+	if theme.Status == domain.ReviewAccepted || count >= h.svc.MaxSubmissions() {
 		h.states.ClearLastTheme(userID)
 		return
 	}

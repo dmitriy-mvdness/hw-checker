@@ -42,7 +42,7 @@ type LegacySubmissionRepository interface {
 type SubmissionRepository interface {
 	CountByTheme(ctx context.Context, studentCode int64, themeCode string) (int, error)
 	Create(ctx context.Context, sub domain.Submission) (int64, error)
-	SubmittedThemeCodes(ctx context.Context, studentCode int64, themeCodes []string) (map[string]bool, error)
+	LatestStatusByThemeCodes(ctx context.Context, studentCode int64, themeCodes []string) (map[string]domain.ReviewStatus, error)
 	AttemptsByThemeCodes(ctx context.Context, studentCode int64, themeCodes []string) (map[string]int, error)
 }
 

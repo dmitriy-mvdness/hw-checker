@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/dmitriy-mvdness/hw-checker/internal/domain"
 )
@@ -50,4 +51,41 @@ func (r *Students) GetByPersonalCode(ctx context.Context, personalCode string) (
 	}
 
 	return s, nil
+}
+
+// ListByCodes возвращает студентов по числовым кодам (для админ-инструментов).
+// Отсутствующие коды просто не попадают в результат.
+func (r *Students) ListByCodes(ctx context.Context, codes []int64) ([]domain.Student, error) {
+	if len(codes) == 0 {
+		return nil, nil
+	}
+	placeholders := strings.Repeat("?,", len(codes))
+	placeholders = placeholders[:len(placeholders)-1]
+	args := make([]any, len(codes))
+	for i, c := range codes {
+		args[i] = c
+	}
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT s.code, s.name, s.personal_code,
+		        COALESCE(g.name, ''), COALESCE(st.name, '')
+		 FROM students s
+		 LEFT JOIN "groups" g ON g.code = s.group_code
+		 LEFT JOIN streams st ON st.code = g.stream_code
+		 WHERE s.code IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list students by codes: %w", err)
+	}
+	defer rows.Close()
+	var out []domain.Student
+	for rows.Next() {
+		var s domain.Student
+		if err := rows.Scan(&s.Code, &s.Name, &s.PersonalCode, &s.GroupName, &s.StreamName); err != nil {
+			return nil, fmt.Errorf("scan student: %w", err)
+		}
+		out = append(out, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate students: %w", err)
+	}
+	return out, nil
 }

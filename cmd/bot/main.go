@@ -21,6 +21,7 @@ import (
 	"github.com/dmitriy-mvdness/hw-checker/internal/network"
 	"github.com/dmitriy-mvdness/hw-checker/internal/ratelimit"
 	"github.com/dmitriy-mvdness/hw-checker/internal/repository"
+	"github.com/dmitriy-mvdness/hw-checker/internal/review"
 	"github.com/dmitriy-mvdness/hw-checker/internal/service"
 	"github.com/dmitriy-mvdness/hw-checker/internal/session"
 	"github.com/dmitriy-mvdness/hw-checker/internal/storage"
@@ -36,6 +37,14 @@ func main() {
 	// игнорируем: переменные могут приходить из окружения (systemd,
 	// Docker, ручной export). Ошибку не логируем — это норма.
 	_ = godotenv.Load()
+
+	if len(os.Args) > 1 && os.Args[1] == "review" {
+		if err := review.Run(os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "review:", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	cfg := config.Load()
 	if err := cfg.Validate(); err != nil {

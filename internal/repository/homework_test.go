@@ -172,3 +172,27 @@ func TestHomework_ListAllHomeworkThemes(t *testing.T) {
 	// Все темы с has_homework = 1 независимо от потока.
 	assert.ElementsMatch(t, []string{"T-100-1", "T-101-1", "T-200-1"}, codes)
 }
+
+func TestHomework_ThemesByCodes(t *testing.T) {
+	db := newSnapshotDB(t)
+	seedHomework(t, db)
+	r := NewHomework(db)
+	got, err := r.ThemesByCodes(newTestCtx(), []string{"T-100-1", "T-100-2", "T-999"})
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	byCode := make(map[string]domain.Theme, len(got))
+	for _, th := range got {
+		byCode[th.Code] = th
+	}
+	assert.Equal(t, "Тема 1", byCode["T-100-1"].Name)
+	assert.Equal(t, "Математика", byCode["T-100-1"].SubjectName)
+	assert.False(t, byCode["T-100-2"].HasHomework, "имя отдаём даже у темы без ДЗ")
+}
+
+func TestHomework_ThemesByCodes_Empty(t *testing.T) {
+	db := newSnapshotDB(t)
+	r := NewHomework(db)
+	got, err := r.ThemesByCodes(newTestCtx(), nil)
+	require.NoError(t, err)
+	assert.Empty(t, got)
+}

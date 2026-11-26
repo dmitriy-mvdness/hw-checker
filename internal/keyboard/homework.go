@@ -17,6 +17,21 @@ const (
 // themesPerPage — сколько тем показываем на одной странице.
 const themesPerPage = 5
 
+// StatusIcon — иконка статуса проверки: ⚪ не сдано, 🟡 на проверке,
+// 🔴 не годится, 🟢 принято. Общая для списка тем и «Моих сдач».
+func StatusIcon(s domain.ReviewStatus) string {
+	switch s {
+	case domain.ReviewSubmitted:
+		return "🟡"
+	case domain.ReviewRejected:
+		return "🔴"
+	case domain.ReviewAccepted:
+		return "🟢"
+	default:
+		return "⚪"
+	}
+}
+
 // SubjectsKeyboard строит список предметов студента.
 func SubjectsKeyboard(subjects []domain.Subject) *models.InlineKeyboardMarkup {
 	kb := Empty()
@@ -29,8 +44,8 @@ func SubjectsKeyboard(subjects []domain.Subject) *models.InlineKeyboardMarkup {
 	return AddBackButton(kb, CbMainMenu)
 }
 
-// ThemesKeyboard строит список тем предмета. У каждой темы слева иконка:
-// 🟢 если по теме уже есть сдача, 🔴 если ещё нет.
+// ThemesKeyboard строит список тем предмета. Слева у каждой темы иконка
+// статуса проверки (см. StatusIcon).
 // Добавляет кнопки пагинации, если тем больше, чем themesPerPage.
 func ThemesKeyboard(themes []domain.Theme, subjectCode int64, page int) *models.InlineKeyboardMarkup {
 	kb := Empty()
@@ -59,12 +74,8 @@ func ThemesKeyboard(themes []domain.Theme, subjectCode int64, page int) *models.
 
 	// Рисуем кнопки тем
 	for _, t := range pageThemes {
-		icon := "🔴"
-		if t.Submitted {
-			icon = "🟢"
-		}
 		kb.InlineKeyboard = append(kb.InlineKeyboard, []models.InlineKeyboardButton{
-			{Text: icon + " " + utils.CapitalizeAfterThemePrefix(t.Name), CallbackData: CallbackTheme(t.Code)},
+			{Text: StatusIcon(t.Status) + " " + utils.CapitalizeAfterThemePrefix(t.Name), CallbackData: CallbackTheme(t.Code)},
 		})
 	}
 
