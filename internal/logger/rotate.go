@@ -245,7 +245,7 @@ func gzipFile(path string) error {
 	if err != nil {
 		return err
 	}
-	defer src.Close()
+	defer func() { _ = src.Close() }()
 
 	dst, err := os.Create(path + ".gz")
 	if err != nil {

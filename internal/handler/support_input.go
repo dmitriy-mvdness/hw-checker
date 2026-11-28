@@ -86,14 +86,21 @@ func (h *Handler) handleSupportFile(
 	if !h.svc.ValidateExt(doc.FileName) {
 		h.askSupportAgain(ctx, b, userID, chatID, sess,
 			fmt.Sprintf("❌ <b>Неверный формат файла</b>\n\n"+
-				"Разрешены: %s.\n"+
+				"Разрешены: %s.\n\n"+
 				"<b>Пришли файл ещё раз или напиши текстом.</b>", h.svc.AllowedExtsDisplay()))
 		return
 	}
 
 	if int64(doc.FileSize) > h.svc.MaxFileSize() {
 		h.askSupportAgain(ctx, b, userID, chatID, sess,
-			fmt.Sprintf("❌ <b>Файл слишком большой</b>\n\nМаксимум — %d МБ.", h.svc.MaxFileSizeMB()))
+			fmt.Sprintf("❌ <b>Файл слишком большой</b>\n\n"+
+				"Максимум — <b>%d МБ</b>, а твой файл весит больше.\n\n"+
+				"<b>Что можно сделать:</b>\n"+
+				"• Сожми файл (например, в ZIP или RAR)\n"+
+				"• Убери лишние страницы или картинки\n"+
+				"• Если это фото — попробуй сжать/уменьшить разрешение\n\n"+
+				"<b>Как только уложишься в %d МБ — присылай сюда</b> 👇",
+				h.svc.MaxFileSizeMB(), h.svc.MaxFileSizeMB()))
 		return
 	}
 

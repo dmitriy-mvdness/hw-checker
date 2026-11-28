@@ -81,7 +81,6 @@ func (t *RetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 
 	var lastResp *http.Response
-	var lastErr error
 
 	for attempt := 1; attempt <= retryMaxAttempts; attempt++ {
 		// Пересоздаём body перед каждой попыткой, кроме первой —
@@ -94,7 +93,6 @@ func (t *RetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 		resp, err := t.base.RoundTrip(req)
 		if err != nil {
-			lastErr = err
 			return nil, err // сетевые ошибки не ретраим — этим занимается библиотека
 		}
 
@@ -146,7 +144,7 @@ func (t *RetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 
 	// Сюда не должны попадать, но на всякий случай отдаём последний ответ.
-	return lastResp, lastErr
+	return lastResp, nil
 }
 
 // resetRequestBody восстанавливает тело запроса перед повтором.

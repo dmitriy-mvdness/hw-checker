@@ -51,7 +51,7 @@ func (r *LegacySubmissions) SubmittedThemeCodes(
 	if err != nil {
 		return nil, fmt.Errorf("legacy submitted theme codes: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	out := make(map[string]bool, len(themeCodes))
 	for rows.Next() {

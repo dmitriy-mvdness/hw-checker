@@ -395,7 +395,7 @@ func buildSupportText(req domain.SupportRequest, attached string, now time.Time)
 		b.WriteString(req.TelegramName)
 		b.WriteString("\n")
 	}
-	b.WriteString(fmt.Sprintf("  ID: %d\n", req.TelegramID))
+	fmt.Fprintf(&b, "  ID: %d\n", req.TelegramID)
 	if req.Username != "" {
 		b.WriteString("  Username: @")
 		b.WriteString(req.Username)

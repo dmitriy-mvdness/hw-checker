@@ -237,7 +237,7 @@ func (b *Backuper) cleanupAccepted(ctx context.Context) {
 		b.log.Warn("backup: не удалось получить список принятых работ", zap.Error(err))
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var paths []string
 	for rows.Next() {

@@ -217,18 +217,17 @@ func progressText(fileName string, sizeBytes int64, theme *domain.Theme) string 
 	sb.WriteString("📤 <b>Сдача</b>\n\n")
 
 	if theme != nil {
-		sb.WriteString(fmt.Sprintf("📘 <b>Предмет:</b> %s\n",
-			html.EscapeString(utils.CleanSubjectName(theme.SubjectName))))
-		sb.WriteString(fmt.Sprintf("📌 <b>Тема:</b> %s\n\n",
-			html.EscapeString(utils.CleanThemeName(theme.Name))))
+		fmt.Fprintf(&sb, "📘 <b>Предмет:</b> %s\n",
+			html.EscapeString(utils.CleanSubjectName(theme.SubjectName)))
+		fmt.Fprintf(&sb, "📌 <b>Тема:</b> %s\n\n",
+			html.EscapeString(utils.CleanThemeName(theme.Name)))
 	}
 
 	sb.WriteString("⏳ <b>Скачиваю твой файл...</b>\n\n")
-	sb.WriteString(fmt.Sprintf(
-		"Это может занять до минуты, если файл большой. "+
-			"Можешь пока сходить за %s.\n\n", randomErrand()))
-	sb.WriteString(fmt.Sprintf("📎 <b>Имя:</b> <code>%s</code>",
-		html.EscapeString(disarmURL(fileName))))
+	fmt.Fprintf(&sb, "Это может занять до минуты, если файл большой. "+
+		"Можешь пока сходить за %s.\n\n", randomErrand())
+	fmt.Fprintf(&sb, "📎 <b>Имя:</b> <code>%s</code>",
+		html.EscapeString(disarmURL(fileName)))
 
 	if sizeBytes > 0 {
 		const (
@@ -236,9 +235,9 @@ func progressText(fileName string, sizeBytes int64, theme *domain.Theme) string 
 			mb = 1024.0 * 1024.0
 		)
 		if sizeBytes < int64(mb) {
-			sb.WriteString(fmt.Sprintf("\n📦 <b>Размер:</b> %.0f КБ", float64(sizeBytes)/kb))
+			fmt.Fprintf(&sb, "\n📦 <b>Размер:</b> %.0f КБ", float64(sizeBytes)/kb)
 		} else {
-			sb.WriteString(fmt.Sprintf("\n📦 <b>Размер:</b> %.1f МБ", float64(sizeBytes)/mb))
+			fmt.Fprintf(&sb, "\n📦 <b>Размер:</b> %.1f МБ", float64(sizeBytes)/mb)
 		}
 	}
 
@@ -434,7 +433,7 @@ func (h *Handler) downloadFile(ctx context.Context, b *bot.Bot, fileID string) (
 	if err != nil {
 		return nil, fmt.Errorf("download: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("download status %d", resp.StatusCode)

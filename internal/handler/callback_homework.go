@@ -232,21 +232,20 @@ func (h *Handler) cbMySubmissions(
 			if currentSubject != -1 {
 				sb.WriteString("\n")
 			}
-			sb.WriteString(fmt.Sprintf("📘 <b>%s:</b>\n", html.EscapeString(utils.CleanSubjectName(s.SubjectName))))
+			fmt.Fprintf(&sb, "📘 <b>%s:</b>\n", html.EscapeString(utils.CleanSubjectName(s.SubjectName)))
 			currentSubject = s.SubjectCode
 		}
-		sb.WriteString(fmt.Sprintf("%s%s %s\n",
+		fmt.Fprintf(&sb, "%s%s %s\n",
 			indent,
 			keyboard.StatusIcon(s.Status),
-			html.EscapeString(utils.CapitalizeAfterThemePrefix(s.ThemeName)),
-		))
+			html.EscapeString(utils.CapitalizeAfterThemePrefix(s.ThemeName)))
 	}
 	// Прогресс — только принятые (🟢, включая legacy): «реально закрыто».
 	if accepted == total {
 		sb.WriteString("\n🎉 <b>Всё принято!</b>\n")
 		sb.WriteString(html.EscapeString(pickKindWord(fullProgressKindWords)))
 	} else {
-		sb.WriteString(fmt.Sprintf("\n📈 <b>Принято:</b> %d из %d", accepted, total))
+		fmt.Fprintf(&sb, "\n📈 <b>Принято:</b> %d из %d", accepted, total)
 	}
 	markup := keyboard.AddBackButton(keyboard.Empty(), "main_menu")
 	return h.editMessage(ctx, b, chatID, messageID, sb.String(), markup, models.ParseModeHTML)

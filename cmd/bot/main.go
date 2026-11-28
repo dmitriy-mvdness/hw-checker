@@ -93,7 +93,7 @@ func run(cfg *config.Config, log *zap.Logger) error {
 	if err != nil {
 		return fmt.Errorf("database: %w", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	database.CheckSnapshotFreshness(log, cfg.Database.SnapshotPath,
 		time.Duration(cfg.Database.SnapshotMaxAgeHours)*time.Hour)

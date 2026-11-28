@@ -657,7 +657,7 @@ func buildVerificationText(
 	var b strings.Builder
 
 	b.WriteString("Причина: Запрос кода\n")
-	b.WriteString(fmt.Sprintf("Оценка: %d/3\n", match.Score))
+	fmt.Fprintf(&b, "Оценка: %d/3\n", match.Score)
 	b.WriteString("Дата: ")
 	b.WriteString(now.Format("2006-01-02 15:04:05"))
 	b.WriteString("\n")
@@ -735,9 +735,8 @@ func buildVerificationText(
 		b.WriteString(strings.Join(parts, "\n  "))
 		b.WriteString("\n")
 	default:
-		b.WriteString(fmt.Sprintf(
-			"  В группе %s нет студентов с именем «%s» или фамилией «%s»\n",
-			data.Group, data.FirstName, data.LastName))
+		fmt.Fprintf(&b, "  В группе %s нет студентов с именем «%s» или фамилией «%s»\n",
+			data.Group, data.FirstName, data.LastName)
 	}
 	b.WriteString("\n")
 

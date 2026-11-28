@@ -102,7 +102,7 @@ func (r *Submissions) AttemptsByThemeCodes(ctx context.Context, studentCode int6
 	if err != nil {
 		return nil, fmt.Errorf("attempts by theme codes: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := make(map[string]int, len(themeCodes))
 	for rows.Next() {
 		var code string
@@ -147,7 +147,7 @@ func (r *Submissions) LatestStatusByThemeCodes(ctx context.Context, studentCode 
 	if err != nil {
 		return nil, fmt.Errorf("latest status by theme codes: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := make(map[string]domain.ReviewStatus, len(themeCodes))
 	for rows.Next() {
 		var code string
@@ -246,7 +246,7 @@ func (r *Submissions) ListForReview(ctx context.Context, f ReviewFilter) ([]doma
 	if err != nil {
 		return nil, fmt.Errorf("list for review: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []domain.Submission
 	for rows.Next() {
 		s, err := scanSubmission(rows)

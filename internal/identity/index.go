@@ -75,7 +75,7 @@ func (i *Index) build(ctx context.Context) (*indexData, error) {
 	if err != nil {
 		return nil, fmt.Errorf("identity: query students: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	d := &indexData{
 		byGroup:       make(map[string][]Student),
 		streamByGroup: make(map[string]string),

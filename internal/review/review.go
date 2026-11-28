@@ -106,12 +106,12 @@ func parseSetArgs(args []string) (setOptions, error) {
 
 func runSet(args []string, out io.Writer) error {
 	if len(args) == 0 {
-		fmt.Fprint(out, setUsage)
+		_, _ = fmt.Fprint(out, setUsage)
 		return nil
 	}
 	opts, err := parseSetArgs(args)
 	if errors.Is(err, flag.ErrHelp) {
-		fmt.Fprint(out, setUsage)
+		_, _ = fmt.Fprint(out, setUsage)
 		return nil
 	}
 	if err != nil {
@@ -122,7 +122,7 @@ func runSet(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -159,7 +159,7 @@ func runSet(args []string, out io.Writer) error {
 	if err := subs.SetReviewStatus(ctx, sub.ID, opts.status); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "OK #%d: тема %s, попытка %d: %s → %s\n",
+	_, _ = fmt.Fprintf(out, "OK #%d: тема %s, попытка %d: %s → %s\n",
 		sub.ID, sub.ThemeCode, sub.Attempt, sub.ReviewStatus, opts.status)
 	return nil
 }
@@ -201,7 +201,7 @@ func parseListArgs(args []string) (listOptions, error) {
 func runList(args []string, out io.Writer) error {
 	opts, err := parseListArgs(args)
 	if errors.Is(err, flag.ErrHelp) {
-		fmt.Fprint(out, listUsage)
+		_, _ = fmt.Fprint(out, listUsage)
 		return nil
 	}
 	if err != nil {
@@ -212,7 +212,7 @@ func runList(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -242,10 +242,10 @@ func runList(args []string, out io.Writer) error {
 		return err
 	}
 
-	fmt.Fprintln(out, "ID\tSTATUS\tATTEMPT\tSTUDENT_CODE\tPERSONAL_CODE\tSTUDENT_NAME\t"+
+	_, _ = fmt.Fprintln(out, "ID\tSTATUS\tATTEMPT\tSTUDENT_CODE\tPERSONAL_CODE\tSTUDENT_NAME\t"+
 		"GROUP_NAME\tSUBJECT_NAME\tTHEME\tTHEME_NAME\tCREATED_AT\tFILE")
 	for _, s := range rows {
-		fmt.Fprintf(out, "%d\t%s\t%d\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+		_, _ = fmt.Fprintf(out, "%d\t%s\t%d\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			s.ID, s.ReviewStatus, s.Attempt, s.StudentCode,
 			tsvField(s.PersonalCode), tsvField(s.StudentName),
 			tsvField(s.GroupName), tsvField(s.SubjectName),

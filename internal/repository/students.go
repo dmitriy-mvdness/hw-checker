@@ -75,7 +75,7 @@ func (r *Students) ListByCodes(ctx context.Context, codes []int64) ([]domain.Stu
 	if err != nil {
 		return nil, fmt.Errorf("list students by codes: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []domain.Student
 	for rows.Next() {
 		var s domain.Student

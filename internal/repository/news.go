@@ -26,7 +26,7 @@ func (r *News) ListSeen(ctx context.Context) (map[string]bool, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list seen themes: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	out := make(map[string]bool)
 	for rows.Next() {
@@ -115,7 +115,7 @@ func (r *News) ListLatest(ctx context.Context, limit int) ([]domain.NewsItem, er
 	if err != nil {
 		return nil, fmt.Errorf("list news: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var items []domain.NewsItem
 	for rows.Next() {

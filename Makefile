@@ -135,7 +135,7 @@ fix: tidy fmt check test
 # потенциальные паники и грязный код.
 #
 # Установка (один раз):
-#   go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
+#   go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
 # Убедись, что $GOPATH/bin в PATH.
 lint:
 	@echo Linting...

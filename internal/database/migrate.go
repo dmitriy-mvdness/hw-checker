@@ -34,23 +34,21 @@ func RunMigrations(log *zap.Logger, storagePath string) error {
 
 	driver, err := sqlite.WithInstance(db, &sqlite.Config{})
 	if err != nil {
-		db.Close()
+		_ = db.Close()
 		return fmt.Errorf("sqlite driver: %w", err)
 	}
-
 	src, err := iofs.New(migrationsFS, "migrations")
 	if err != nil {
-		db.Close()
+		_ = db.Close()
 		return fmt.Errorf("migrations source: %w", err)
 	}
-
 	m, err := migrate.NewWithInstance("iofs", src, "sqlite", driver)
 	if err != nil {
-		src.Close()
-		db.Close()
+		_ = src.Close()
+		_ = db.Close()
 		return fmt.Errorf("migrate instance: %w", err)
 	}
-	defer m.Close() // закрывает и источник, и соединение с БД
+	defer func() { _, _ = m.Close() }() // закрывает и источник, и соединение с БД
 
 	switch err := m.Up(); {
 	case errors.Is(err, migrate.ErrNoChange):

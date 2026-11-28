@@ -59,7 +59,7 @@ func (h *Handler) cbNews(
 			if currentDate != "" {
 				sb.WriteString("\n" + divider + "\n\n")
 			}
-			sb.WriteString(fmt.Sprintf("📅 <b>%s</b>\n\n", date))
+			fmt.Fprintf(&sb, "📅 <b>%s</b>\n\n", date)
 			currentDate = date
 			currentSubject = ""
 		}
@@ -69,13 +69,13 @@ func (h *Handler) cbNews(
 			if currentSubject != "" {
 				sb.WriteString("\n")
 			}
-			sb.WriteString(fmt.Sprintf("📘 <b>%s</b>\n", html.EscapeString(subject)))
+			fmt.Fprintf(&sb, "📘 <b>%s</b>\n", html.EscapeString(subject))
 			currentSubject = subject
 		}
 
-		sb.WriteString(fmt.Sprintf("%s• %s\n",
+		fmt.Fprintf(&sb, "%s• %s\n",
 			indent,
-			html.EscapeString(utils.CapitalizeAfterThemePrefix(e.ThemeName))))
+			html.EscapeString(utils.CapitalizeAfterThemePrefix(e.ThemeName)))
 	}
 
 	return h.editMessage(ctx, b, chatID, messageID, sb.String(), markup, models.ParseModeHTML)

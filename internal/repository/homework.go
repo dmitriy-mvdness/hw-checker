@@ -37,7 +37,7 @@ func (r *Homework) ListSubjects(ctx context.Context, studentCode int64) ([]domai
 	if err != nil {
 		return nil, fmt.Errorf("list subjects: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var subjects []domain.Subject
 	for rows.Next() {
@@ -74,7 +74,7 @@ func (r *Homework) ListThemes(ctx context.Context, studentCode, subjectCode int6
 	if err != nil {
 		return nil, fmt.Errorf("list themes: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var themes []domain.Theme
 	for rows.Next() {
 		var t domain.Theme
@@ -145,7 +145,7 @@ func (r *Homework) ListAllThemesByStudent(ctx context.Context, studentCode int64
 	if err != nil {
 		return nil, fmt.Errorf("list all themes by student: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var themes []domain.Theme
 	for rows.Next() {
 		var t domain.Theme
@@ -175,7 +175,7 @@ func (r *Homework) ListAllHomeworkThemes(ctx context.Context) ([]string, error) 
 	if err != nil {
 		return nil, fmt.Errorf("list homework themes: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var codes []string
 	for rows.Next() {
@@ -208,7 +208,7 @@ func (r *Homework) ThemesByCodes(ctx context.Context, codes []string) ([]domain.
 	if err != nil {
 		return nil, fmt.Errorf("themes by codes: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []domain.Theme
 	for rows.Next() {
 		var t domain.Theme

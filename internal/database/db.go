@@ -41,7 +41,7 @@ func Open(log *zap.Logger, snapshotPath, storagePath string) (*DB, error) {
 
 	stor, err := openStorage(storagePath)
 	if err != nil {
-		snap.Close()
+		_ = snap.Close()
 		return nil, fmt.Errorf("storage: %w", err)
 	}
 	log.Info("storage открыт (read-write)", zap.String("path", storagePath))
@@ -76,7 +76,7 @@ func openSnapshot(path string) (*sql.DB, error) {
 	db.SetMaxIdleConns(2)
 
 	if err := db.Ping(); err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, err
 	}
 
@@ -106,7 +106,7 @@ func openStorage(path string) (*sql.DB, error) {
 	db.SetMaxIdleConns(1)
 
 	if err := db.Ping(); err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, err
 	}
 
