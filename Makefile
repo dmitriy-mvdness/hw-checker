@@ -21,6 +21,7 @@ endif
 # Явный список вместо ./... — чтобы в выводе не было [no test files].
 # При добавлении тестов в новый пакет допиши сюда одну строку.
 TEST_PKGS = \
+	./internal/backup/... \
 	./internal/config/... \
 	./internal/database/... \
 	./internal/identity/... \
@@ -32,6 +33,7 @@ TEST_PKGS = \
 	./internal/session/... \
 	./internal/storage/... \
 	./internal/utils/...
+
 
 # --- Проверка сборки ----------------------------------------------------
 # Быстро. Гоняется перед build — не собираем сломанный код.

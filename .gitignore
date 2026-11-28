@@ -4,6 +4,7 @@
 /data/
 /scripts/
 /bin/
+/backup/
 
 # --- Логи ---
 *.log

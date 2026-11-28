@@ -1,22 +1,14 @@
 package config
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// Здесь проверяем Load и Validate. Каждый тест изолирован: t.Setenv
-// восстанавливает переменные после завершения. Все ключи, которые Load
-// читает, ставим явно — иначе тест подхватит переменные из окружения
-// разработчика (например, экспортированный .env).
-//
-// t.Setenv нельзя вызывать в параллельных тестах, поэтому у нас всё
-// последовательно.
-
-// unsetAll — сбрасывает все переменные, которые читает Load, в пустые
-// значения. Пустая строка в env == «не задана» для getEnv-хелперов.
+// unsetAll сбрасывает все переменные окружения, читаемые Load.
 func unsetAll(t *testing.T) {
 	t.Helper()
 	keys := []string{
@@ -27,6 +19,8 @@ func unsetAll(t *testing.T) {
 		"UPLOADS_DIR", "MAX_FILE_SIZE_MB", "ALLOWED_FILE_EXTS",
 		"MAX_SUBMISSIONS_PER_THEME",
 		"SUPPORT_USERNAME", "SNAPSHOT_MAX_AGE_HOURS",
+		"BACKUP_ENABLED", "BACKUP_DIR", "BACKUP_INTERVAL_HOURS",
+		"BACKUP_KEEP_DAYS", "BACKUP_UPLOADS",
 	}
 	for _, k := range keys {
 		t.Setenv(k, "")
@@ -36,13 +30,11 @@ func unsetAll(t *testing.T) {
 func TestLoad_Defaults(t *testing.T) {
 	unsetAll(t)
 	cfg := Load()
-	require.NotNil(t, cfg)
 
-	// Telegram: дефолт — пустая строка (валидация отдельно).
+	require.NotNil(t, cfg)
 	assert.Equal(t, "", cfg.TelegramToken)
 	assert.Equal(t, "", cfg.ProxyURL)
 
-	// Logger.
 	assert.Equal(t, "production", cfg.Logger.Environment)
 	assert.Equal(t, "info", cfg.Logger.Level)
 	assert.True(t, cfg.Logger.Enabled)
@@ -51,14 +43,12 @@ func TestLoad_Defaults(t *testing.T) {
 	assert.Equal(t, 7, cfg.Logger.MaxFiles)
 	assert.Equal(t, 30, cfg.Logger.MaxAgeDays)
 	assert.True(t, cfg.Logger.Compress)
+
 	assert.Equal(t, "", cfg.SupportUsername)
 	assert.Equal(t, 72, cfg.Database.SnapshotMaxAgeHours)
-
-	// Database.
 	assert.Equal(t, "data/snapshot.db", cfg.Database.SnapshotPath)
 	assert.Equal(t, "data/storage.db", cfg.Database.StoragePath)
 
-	// Files.
 	assert.Equal(t, "data/uploads/", cfg.Files.HomeworkDir)
 	assert.EqualValues(t, 20*1024*1024, cfg.Files.MaxFileSizeBytes)
 	assert.Equal(t,
@@ -70,10 +60,8 @@ func TestLoad_Defaults(t *testing.T) {
 
 func TestLoad_FromEnv(t *testing.T) {
 	unsetAll(t)
-
 	t.Setenv("TELEGRAM_TOKEN", "abc:123")
 	t.Setenv("PROXY_URL", "socks5://127.0.0.1:9150")
-
 	t.Setenv("APP_ENV", "development")
 	t.Setenv("LOG_LEVEL", "debug")
 	t.Setenv("LOG_ENABLED", "false")
@@ -82,10 +70,8 @@ func TestLoad_FromEnv(t *testing.T) {
 	t.Setenv("LOG_MAX_FILES", "3")
 	t.Setenv("LOG_MAX_AGE_DAYS", "14")
 	t.Setenv("LOG_COMPRESS", "no")
-
 	t.Setenv("SNAPSHOT_DB_PATH", "/var/data/snap.db")
 	t.Setenv("STORAGE_DB_PATH", "/var/data/stor.db")
-
 	t.Setenv("UPLOADS_DIR", "/var/uploads")
 	t.Setenv("MAX_FILE_SIZE_MB", "5")
 	t.Setenv("ALLOWED_FILE_EXTS", "PDF, DocX")
@@ -97,7 +83,6 @@ func TestLoad_FromEnv(t *testing.T) {
 
 	assert.Equal(t, "abc:123", cfg.TelegramToken)
 	assert.Equal(t, "socks5://127.0.0.1:9150", cfg.ProxyURL)
-
 	assert.Equal(t, "development", cfg.Logger.Environment)
 	assert.Equal(t, "debug", cfg.Logger.Level)
 	assert.False(t, cfg.Logger.Enabled)
@@ -108,30 +93,24 @@ func TestLoad_FromEnv(t *testing.T) {
 	assert.False(t, cfg.Logger.Compress)
 	assert.Equal(t, "teacher_user", cfg.SupportUsername)
 	assert.Equal(t, 24, cfg.Database.SnapshotMaxAgeHours)
-
 	assert.Equal(t, "/var/data/snap.db", cfg.Database.SnapshotPath)
 	assert.Equal(t, "/var/data/stor.db", cfg.Database.StoragePath)
-
 	assert.Equal(t, "/var/uploads", cfg.Files.HomeworkDir)
-	// 5 МБ в байтах: int64.
 	assert.EqualValues(t, 5*1024*1024, cfg.Files.MaxFileSizeBytes)
-	// Нормализация: lowercase, trim.
 	assert.Equal(t, []string{"pdf", "docx"}, cfg.Files.AllowedExts)
 	assert.Equal(t, 10, cfg.Files.MaxSubmissionsPerTheme)
 }
 
 func TestLoad_FallbackOnGarbage(t *testing.T) {
 	unsetAll(t)
-
-	t.Setenv("LOG_MAX_FILES", "abc")  // не число
-	t.Setenv("LOG_MAX_SIZE_MB", "-1") // отрицательное
-	t.Setenv("LOG_ENABLED", "maybe")  // непонятный bool
-	t.Setenv("MAX_FILE_SIZE_MB", "0") // ноль
+	t.Setenv("LOG_MAX_FILES", "abc")
+	t.Setenv("LOG_MAX_SIZE_MB", "-1")
+	t.Setenv("LOG_ENABLED", "maybe")
+	t.Setenv("MAX_FILE_SIZE_MB", "0")
 	t.Setenv("MAX_SUBMISSIONS_PER_THEME", "xx")
 
 	cfg := Load()
 
-	// Все «мусорные» значения должны откатиться к дефолтам.
 	assert.Equal(t, 7, cfg.Logger.MaxFiles)
 	assert.Equal(t, 10, cfg.Logger.MaxSizeMB)
 	assert.True(t, cfg.Logger.Enabled)
@@ -147,7 +126,7 @@ func TestValidate(t *testing.T) {
 	}{
 		{
 			name:    "всё задано",
-			mutate:  func(cfg *Config) {}, // дефолты Load уже валидны
+			mutate:  func(cfg *Config) {},
 			wantSub: "",
 		},
 		{
@@ -177,7 +156,6 @@ func TestValidate(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			unsetAll(t)
 			t.Setenv("TELEGRAM_TOKEN", "tok")
-
 			cfg := Load()
 			tt.mutate(cfg)
 
@@ -188,6 +166,99 @@ func TestValidate(t *testing.T) {
 			}
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.wantSub)
+		})
+	}
+}
+
+func TestLoad_BackupDefaults(t *testing.T) {
+	unsetAll(t)
+	cfg := Load()
+	assert.True(t, cfg.Backup.Enabled)
+	assert.Equal(t, "backup", cfg.Backup.Dir)
+	assert.Equal(t, 24, cfg.Backup.IntervalHours)
+	assert.Equal(t, 14, cfg.Backup.KeepDays)
+	assert.True(t, cfg.Backup.Uploads)
+}
+
+func TestLoad_BackupFromEnv(t *testing.T) {
+	unsetAll(t)
+	t.Setenv("BACKUP_ENABLED", "false")
+	t.Setenv("BACKUP_DIR", "D:/backups")
+	t.Setenv("BACKUP_INTERVAL_HOURS", "12")
+	t.Setenv("BACKUP_KEEP_DAYS", "7")
+	t.Setenv("BACKUP_UPLOADS", "false")
+
+	cfg := Load()
+	assert.False(t, cfg.Backup.Enabled)
+	assert.Equal(t, "D:/backups", cfg.Backup.Dir)
+	assert.Equal(t, 12, cfg.Backup.IntervalHours)
+	assert.Equal(t, 7, cfg.Backup.KeepDays)
+	assert.False(t, cfg.Backup.Uploads)
+}
+
+func TestLoad_BackupKeepZero(t *testing.T) {
+	unsetAll(t)
+	t.Setenv("BACKUP_KEEP_DAYS", "0")
+	cfg := Load()
+	assert.Equal(t, 0, cfg.Backup.KeepDays, "0 — валидное значение: не ротировать")
+}
+
+func TestLoad_BackupGarbageFallsBack(t *testing.T) {
+	unsetAll(t)
+	t.Setenv("BACKUP_ENABLED", "maybe")
+	t.Setenv("BACKUP_INTERVAL_HOURS", "0")
+	t.Setenv("BACKUP_KEEP_DAYS", "-3")
+	t.Setenv("BACKUP_UPLOADS", "wat")
+
+	cfg := Load()
+	assert.True(t, cfg.Backup.Enabled)
+	assert.Equal(t, 24, cfg.Backup.IntervalHours)
+	assert.Equal(t, 14, cfg.Backup.KeepDays)
+	assert.True(t, cfg.Backup.Uploads)
+}
+
+func TestValidate_BackupDirs(t *testing.T) {
+	tests := []struct {
+		name    string
+		mutate  func(cfg *Config)
+		wantErr bool
+	}{
+		{"дефолты", func(*Config) {}, false},
+		{"backup внутри uploads", func(c *Config) {
+			c.Backup.Dir = filepath.Join(c.Files.HomeworkDir, "backup")
+		}, true},
+		{"uploads внутри backup", func(c *Config) {
+			c.Files.HomeworkDir = filepath.Join(c.Backup.Dir, "uploads")
+		}, true},
+		{"равны", func(c *Config) {
+			c.Backup.Dir = c.Files.HomeworkDir
+		}, true},
+		{"рядом — ок", func(c *Config) {
+			c.Backup.Dir = "data/backup"
+		}, false},
+		{"похожий префикс — ок", func(c *Config) {
+			c.Backup.Dir = "data/uploads-backup"
+		}, false},
+		{"выключен — не проверяем", func(c *Config) {
+			c.Backup.Enabled = false
+			c.Backup.Dir = c.Files.HomeworkDir
+		}, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			unsetAll(t)
+			t.Setenv("TELEGRAM_TOKEN", "tok")
+			cfg := Load()
+			tt.mutate(cfg)
+
+			err := cfg.Validate()
+			if tt.wantErr {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "BACKUP_DIR")
+				return
+			}
+			assert.NoError(t, err)
 		})
 	}
 }

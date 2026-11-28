@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/joho/godotenv"
 	"go.uber.org/zap"
 
+	"github.com/dmitriy-mvdness/hw-checker/internal/backup"
 	"github.com/dmitriy-mvdness/hw-checker/internal/config"
 	"github.com/dmitriy-mvdness/hw-checker/internal/database"
 	"github.com/dmitriy-mvdness/hw-checker/internal/handler"
@@ -33,9 +35,6 @@ const loginAttemptsPerMinute = 10
 const identityReloadInterval = 12 * time.Hour
 
 func main() {
-	// Читаем .env из текущей рабочей папки. Если файла нет — тихо
-	// игнорируем: переменные могут приходить из окружения (systemd,
-	// Docker, ручной export). Ошибку не логируем — это норма.
 	_ = godotenv.Load()
 
 	if len(os.Args) > 1 && os.Args[1] == "review" {
@@ -76,7 +75,6 @@ func run(cfg *config.Config, log *zap.Logger) error {
 	defer cancel()
 
 	// HTTP-клиент: общий для Telegram API и скачивания файлов.
-	// Создаём первым — если PROXY_URL кривой, упадём до открытия БД.
 	httpClient, err := network.NewHTTPClient(cfg.ProxyURL, log)
 	if err != nil {
 		return fmt.Errorf("http client: %w", err)
@@ -87,7 +85,6 @@ func run(cfg *config.Config, log *zap.Logger) error {
 		log.Info("используем прокси", zap.String("url", cfg.ProxyURL))
 	}
 
-	// Базы: сначала миграции storage, потом открываем обе.
 	if err := database.RunMigrations(log, cfg.Database.StoragePath); err != nil {
 		return fmt.Errorf("migrations: %w", err)
 	}
@@ -98,12 +95,9 @@ func run(cfg *config.Config, log *zap.Logger) error {
 	}
 	defer db.Close()
 
-	// Проверка свежести snapshot: один раз при старте. Не падаем,
-	// только Warn в лог. Отключается SNAPSHOT_MAX_AGE_HOURS=0.
 	database.CheckSnapshotFreshness(log, cfg.Database.SnapshotPath,
 		time.Duration(cfg.Database.SnapshotMaxAgeHours)*time.Hour)
 
-	// Индекс студентов для верификации при запросе кода.
 	identityIdx, err := identity.Load(db.Snapshot, log)
 	if err != nil {
 		return fmt.Errorf("identity index: %w", err)
@@ -149,7 +143,6 @@ func run(cfg *config.Config, log *zap.Logger) error {
 	authStates := session.NewStates()
 
 	// Лимитер попыток входа: in-memory, 10 попыток в минуту на юзера.
-	// Close() останавливает фоновую очистку map.
 	loginLimiter := ratelimit.New(loginAttemptsPerMinute)
 	defer loginLimiter.Close()
 
@@ -164,9 +157,7 @@ func run(cfg *config.Config, log *zap.Logger) error {
 	)
 	h := handler.New(svc, authStates, log, httpClient, cfg)
 
-	// Таймаут 120с — для long-polling API-запросов бота. Библиотека
-	// оборачивает каждый вызов в context.WithTimeout, включая
-	// getUpdates (long-poll до 50с), поэтому 120с — с двойным запасом.
+	// Таймаут 120с — для long-polling API-запросов бота (getUpdates до 50с).
 	b, err := bot.New(cfg.TelegramToken,
 		bot.WithHTTPClient(120*time.Second, httpClient),
 		bot.WithErrorsHandler(logger.BotErrorsHandler(log)),
@@ -183,23 +174,50 @@ func run(cfg *config.Config, log *zap.Logger) error {
 	}
 
 	// Синхронизация новостей: что нового появилось в snapshot с прошлого запуска.
-	// Не критично: если упадёт — бот всё равно работает, просто без новостей.
 	if err := svc.SyncNews(ctx); err != nil {
 		log.Warn("не удалось синхронизировать новости", zap.Error(err))
+	}
+
+	var bk *backup.Backuper
+	if cfg.Backup.Enabled {
+		bk = backup.New(db.Storage, repository.NewMeta(db.Storage), log, backup.Config{
+			Dir:             cfg.Backup.Dir,
+			UploadsDir:      cfg.Files.HomeworkDir,
+			StorageDBPath:   cfg.Database.StoragePath,
+			Interval:        time.Duration(cfg.Backup.IntervalHours) * time.Hour,
+			UploadsInterval: time.Duration(cfg.Backup.UploadsIntervalHours) * time.Hour,
+			Keep:            time.Duration(cfg.Backup.KeepDays) * 24 * time.Hour,
+			Uploads:         cfg.Backup.Uploads,
+			CleanupAccepted: cfg.Backup.CleanupAccepted,
+		})
+		bk.Start(ctx)
+	} else {
+		log.Info("backup: отключён (BACKUP_ENABLED=false)")
 	}
 
 	log.Info("бот запущен", zap.String("env", cfg.Logger.Environment))
 	b.Start(ctx)
 
 	// Дренаж: b.Start вернулся, ждём уже начатые обработчики.
-	// 60 секунд: через Tor-мост 20 МБ идут 1–3 минуты. 60 сек — это
-	// компромисс: короткие сдачи успевают, длинные обрываются, но
-	// дольше ждать в shutdown нельзя (systemd ждут не вечно).
 	shutdownCtx, cancelShutdown := context.WithTimeout(
 		context.Background(), 60*time.Second)
 	defer cancelShutdown()
 
-	h.Shutdown(shutdownCtx)
+	var shutdownWG sync.WaitGroup
+
+	shutdownWG.Add(1)
+	go func() {
+		defer shutdownWG.Done()
+		h.Shutdown(shutdownCtx)
+	}()
+	if bk != nil {
+		shutdownWG.Add(1)
+		go func() {
+			defer shutdownWG.Done()
+			bk.Wait(shutdownCtx)
+		}()
+	}
+	shutdownWG.Wait()
 
 	httpClient.CloseIdleConnections()
 

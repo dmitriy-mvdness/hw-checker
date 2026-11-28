@@ -86,3 +86,18 @@ func TestBuildDSN_WindowsBackslash(t *testing.T) {
 
 	assert.Equal(t, want, got)
 }
+
+func TestBuildDSN_PublicWrapperMatchesPrivate(t *testing.T) {
+	paths := []string{
+		"/tmp/db.sqlite",
+		"/tmp/my dir/a#b?.db",
+		`C:\data\test.db`,
+		"file:/tmp/db.sqlite?cache=shared",
+	}
+	for _, p := range paths {
+		assert.Equal(t,
+			buildDSN(p, "mode=ro", "_pragma=busy_timeout(5000)"),
+			BuildDSN(p, "mode=ro", "_pragma=busy_timeout(5000)"),
+			"публичная обёртка не должна отличаться от приватной: %s", p)
+	}
+}
