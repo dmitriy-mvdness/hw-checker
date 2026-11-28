@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -257,7 +258,7 @@ func (b *Backuper) cleanupAccepted(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		rel = filepath.FromSlash(rel)
+		rel = filepath.FromSlash(strings.ReplaceAll(rel, `\`, `/`))
 		src := filepath.Join(b.cfg.UploadsDir, rel)
 		bak := filepath.Join(b.uploadsDir(), rel)
 

@@ -155,14 +155,13 @@ func TestRun_BackupDirUnavailable(t *testing.T) {
 }
 
 func TestRun_StoragePathMissing(t *testing.T) {
-	b, meta, _, _ := newTestBackuper(t)
+	b, meta, _, now := newTestBackuper(t)
 	b.cfg.StorageDBPath = filepath.Join(t.TempDir(), "нет.db")
-
 	err := b.Run(context.Background())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "stat storage")
 	assert.Empty(t, meta.get(metaKeyLastDB))
-	assert.Empty(t, meta.get(metaKeyLastUploads))
+	assert.Equal(t, now.Format(time.RFC3339), meta.get(metaKeyLastUploads))
 }
 
 func TestRun_MetaWriteFails(t *testing.T) {
@@ -229,7 +228,8 @@ func TestRun_DBOnly_WhenUploadsNotDue(t *testing.T) {
 
 	// meta обновлён только для БД
 	assert.NotEmpty(t, meta.get(metaKeyLastDB))
-	assert.Empty(t, meta.get(metaKeyLastUploads))
+	// Метка uploads не должна была измениться, так как бэкап файлов ещё не пора
+	assert.Equal(t, now.Format(time.RFC3339), meta.get(metaKeyLastUploads))
 }
 
 func TestRun_UploadsOnly_WhenDBNotDue(t *testing.T) {
@@ -251,7 +251,8 @@ func TestRun_UploadsOnly_WhenDBNotDue(t *testing.T) {
 	assert.FileExists(t, filepath.Join(b.uploadsDir(), "homework", "G", "T-1", "a.pdf"))
 
 	// meta обновлён только для uploads
-	assert.Empty(t, meta.get(metaKeyLastDB))
+	// Метка БД не должна была измениться, так как снимок ещё не пора
+	assert.Equal(t, now.Format(time.RFC3339), meta.get(metaKeyLastDB))
 	assert.NotEmpty(t, meta.get(metaKeyLastUploads))
 }
 

@@ -5,17 +5,24 @@
 -include .env
 export
 
-.PHONY: run check test test-v build clean tidy fmt fix
+.PHONY: run check test test-v build build-windows build-linux build-linux-arm64 clean tidy fmt fix
 
 # --- Кроссплатформенные команды -----------------------------------------
-# Windows-make не понимает rm -rf, Unix-make не понимает `if not exist`.
 ifeq ($(OS),Windows_NT)
-    MKDIR = if not exist bin mkdir bin
-    RMDIR = if exist bin rmdir /s /q bin
+	MKDIR = if not exist bin mkdir bin
+	RMDIR = if exist bin rmdir /s /q bin
+	BIN_EXT = .exe
 else
-    MKDIR = mkdir -p bin
-    RMDIR = rm -rf bin
+	MKDIR = mkdir -p bin
+	RMDIR = rm -rf bin
+	BIN_EXT =
 endif
+
+# Общие флаги для всех релизных сборок.
+# -trimpath        убирает абсолютные пути из бинаря (воспроизводимость)
+# -buildvcs=false  не вшивает git-инфу (нет C:\Users\Name\... в бинаре)
+# -ldflags "-s -w" вырезает symbol table и DWARF (экономия ~30% размера)
+RELEASE_FLAGS := -trimpath -buildvcs=false -ldflags "-s -w"
 
 # --- Пакеты с тестами ---------------------------------------------------
 # Явный список вместо ./... — чтобы в выводе не было [no test files].
@@ -36,7 +43,7 @@ TEST_PKGS = \
 
 
 # --- Проверка сборки ----------------------------------------------------
-# Быстро. Гоняется перед build — не собираем сломанный код.
+# Быстро. Гоняется перед build — нужно, чтобы не собирать сломанный код.
 check:
 	@echo Checking...
 	@go build ./...
@@ -64,7 +71,32 @@ run:
 build: check
 	@echo Building the program...
 	@$(MKDIR)
-	@go build -trimpath -ldflags "-s -w" -o bin/hw-checker.exe ./cmd/bot
+	@go build $(RELEASE_FLAGS) -o bin/hw-checker$(BIN_EXT) ./cmd/bot
+
+build-windows: export GOOS := windows
+build-windows: export GOARCH := amd64
+build-windows: export CGO_ENABLED := 0
+build-windows: check
+	@echo Building for Windows (amd64)...
+	@$(MKDIR)
+	@go build $(RELEASE_FLAGS) -o bin/hw-checker.exe ./cmd/bot
+
+build-linux: export GOOS := linux
+build-linux: export GOARCH := amd64
+build-linux: export CGO_ENABLED := 0
+build-linux: export GOAMD64 := v2
+build-linux: check
+	@echo Building for Linux (amd64, v2)...
+	@$(MKDIR)
+	@go build $(RELEASE_FLAGS) -o bin/hw-checker ./cmd/bot
+
+build-linux-arm64: export GOOS := linux
+build-linux-arm64: export GOARCH := arm64
+build-linux-arm64: export CGO_ENABLED := 0
+build-linux-arm64: check
+	@echo Building for Linux (arm64)...
+	@$(MKDIR)
+	@go build $(RELEASE_FLAGS) -o bin/hw-checker-arm64 ./cmd/bot
 
 # --- Уборка и зависимости ----------------------------------------------
 clean:
@@ -89,6 +121,7 @@ fmt:
 	@echo Formatting...
 	@goimports -w .
 
-# Полная проверка: обновляет go.mod/go.sum, потом форматирует.
-fix: tidy fmt
+# Полная проверка: обновляет go.mod/go.sum, потом форматирует и прогоняет
+# check + test. Можно использовать перед коммитом или деплоем.
+fix: tidy fmt check test
 	@echo Done.
