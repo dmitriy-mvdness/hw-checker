@@ -125,3 +125,31 @@ fmt:
 # check + test. Можно использовать перед коммитом или деплоем.
 fix: tidy fmt check test
 	@echo Done.
+
+
+# --- Линтинг ------------------------------------------------------------
+# golangci-lint — это мета-линтер. Он запускает под капотом сразу десятки 
+# проверок (errcheck, staticcheck, revive, gosimple и др.). 
+# В отличие от `go vet` (который встроен в check), он ловит не только 
+# ошибки компиляции, но и плохие практики, необработанные ошибки, 
+# потенциальные паники и грязный код.
+#
+# Установка (один раз):
+#   go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
+# Убедись, что $GOPATH/bin в PATH.
+lint:
+	@echo Linting...
+	@golangci-lint run
+
+lint-fix:
+	@echo Linting and fixing...
+	@golangci-lint run --fix
+
+# --- Полный CI-чек -----------------------------------------------------------
+ci: tidy fmt lint check test
+	@echo CI checks passed
+
+# --- Сборка всех платформ ----------------------------------------------------
+build-all: build-windows build-linux build-linux-arm64
+	@echo All platforms built
+	@ls -lh bin/

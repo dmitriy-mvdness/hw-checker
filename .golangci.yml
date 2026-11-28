@@ -1,0 +1,43 @@
+run:
+  timeout: 5m
+  tests: true
+
+linters:
+  enable:
+    - errcheck        # проверка что ошибки обрабатываются
+    - gosimple        # упрощение кода
+    - govet           # стандартный go vet
+    - ineffassign     # неиспользуемые присваивания
+    - staticcheck     # статический анализ
+    - unused          # неиспользуемые переменные/функции
+    - gofmt           # форматирование
+    - goimports       # сортировка импортов
+    - misspell        # опечатки в комментариях
+    - revive          # улучшенный golint
+    
+  disable:
+    - deadcode        # устарел
+    - structcheck     # устарел
+    - varcheck        # устарел
+
+linters-settings:
+  gofmt:
+    simplify: true
+  goimports:
+    local-prefixes: github.com/dmitriy-mvdness/hw-checker
+  revive:
+    rules:
+      - name: exported
+        arguments:
+          - disableStutteringCheck
+
+issues:
+  exclude-rules:
+    # Тесты могут использовать testify без errcheck
+    - path: _test\.go
+      linters:
+        - errcheck
+    # Временные файлы миграций
+    - path: migrations/
+      linters:
+        - all
