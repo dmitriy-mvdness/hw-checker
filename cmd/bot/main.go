@@ -14,6 +14,7 @@ import (
 	"github.com/joho/godotenv"
 	"go.uber.org/zap"
 
+	"github.com/dmitriy-mvdness/hw-checker/internal/applock"
 	"github.com/dmitriy-mvdness/hw-checker/internal/backup"
 	"github.com/dmitriy-mvdness/hw-checker/internal/config"
 	"github.com/dmitriy-mvdness/hw-checker/internal/database"
@@ -30,6 +31,10 @@ import (
 )
 
 const loginAttemptsPerMinute = 10
+
+const logSyncInterval = 1 * time.Minute
+
+const fatalErrorThreshold = 3
 
 // identityReloadInterval — как часто перезагружаем индекс студентов.
 const identityReloadInterval = 12 * time.Hour
@@ -74,7 +79,31 @@ func run(cfg *config.Config, log *zap.Logger) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	// HTTP-клиент: общий для Telegram API и скачивания файлов.
+	// Защита от двойного запуска: второй экземпляр не сможет работать
+	// с теми же данными. Замок снимается сам при выходе процесса.
+	lock, err := applock.New(cfg.Database.StoragePath + ".lock")
+	if err != nil {
+		return fmt.Errorf("applock: %w", err)
+	}
+	if err := lock.TryLock(); err != nil {
+		return err
+	}
+	defer func() { _ = lock.Release() }()
+
+	// Периодически сбрасываем лог на диск, чтобы при падении не потерять хвост.
+	go func() {
+		ticker := time.NewTicker(logSyncInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_ = log.Sync()
+			}
+		}
+	}()
+
 	httpClient, err := network.NewHTTPClient(cfg.ProxyURL, log)
 	if err != nil {
 		return fmt.Errorf("http client: %w", err)
@@ -163,9 +192,10 @@ func run(cfg *config.Config, log *zap.Logger) error {
 	h := handler.New(svc, authStates, log, httpClient, cfg)
 
 	// Таймаут 120с — для long-polling API-запросов бота (getUpdates до 50с).
+	fw := newFatalWatcher(log, cancel, fatalErrorThreshold)
 	b, err := bot.New(cfg.TelegramToken,
 		bot.WithHTTPClient(120*time.Second, httpClient),
-		bot.WithErrorsHandler(logger.BotErrorsHandler(log)),
+		bot.WithErrorsHandler(fw.wrap(logger.BotErrorsHandler(log))),
 		bot.WithDebugHandler(logger.BotDebugHandler(log)),
 	)
 	if err != nil {
@@ -269,5 +299,9 @@ func run(cfg *config.Config, log *zap.Logger) error {
 	httpClient.CloseIdleConnections()
 
 	log.Info("бот остановлен")
+
+	if ferr := fw.fatalError(); ferr != nil {
+		return fmt.Errorf("бот остановлен из-за фатальных ошибок: %w", ferr)
+	}
 	return nil
 }
