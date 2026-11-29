@@ -11,6 +11,7 @@ const (
 	firstRunDelay = 5 * time.Minute
 	retryDelay    = time.Hour
 	maxRetries    = 3
+	startupGrace  = 30 * time.Second
 )
 
 // Start запускает планировщик в фоне; останавливается по ctx.
@@ -27,8 +28,10 @@ func (b *Backuper) Start(ctx context.Context) {
 // prepare — синхронная часть запуска: версия SQLite и расчёт первой задержки.
 func (b *Backuper) prepare(ctx context.Context) time.Duration {
 	b.logSQLiteVersion(ctx)
-
 	delay := b.nextDelay(ctx)
+	if delay < startupGrace {
+		delay = startupGrace
+	}
 	b.log.Info("backup: запланирован",
 		zap.Duration("in", delay.Round(time.Second)),
 	)

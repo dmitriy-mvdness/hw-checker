@@ -34,9 +34,11 @@ type LoggerConfig struct {
 
 // DatabaseConfig — пути к snapshot.db и storage.db.
 type DatabaseConfig struct {
-	SnapshotPath        string
-	StoragePath         string
-	SnapshotMaxAgeHours int
+	SnapshotPath         string
+	StoragePath          string
+	SnapshotMaxAgeHours  int
+	WatchEnabled         bool
+	WatchIntervalSeconds int
 }
 
 // FilesConfig — папка для сдач и лимиты файлов.
@@ -77,9 +79,11 @@ func Load() *Config {
 		},
 
 		Database: DatabaseConfig{
-			SnapshotPath:        getEnv("SNAPSHOT_DB_PATH", "data/snapshot.db"),
-			StoragePath:         getEnv("STORAGE_DB_PATH", "data/storage.db"),
-			SnapshotMaxAgeHours: getEnvIntAllowZero("SNAPSHOT_MAX_AGE_HOURS", 72),
+			SnapshotPath:         getEnv("SNAPSHOT_DB_PATH", "data/snapshot.db"),
+			StoragePath:          getEnv("STORAGE_DB_PATH", "data/storage.db"),
+			SnapshotMaxAgeHours:  getEnvIntAllowZero("SNAPSHOT_MAX_AGE_HOURS", 72),
+			WatchEnabled:         getEnvBool("SNAPSHOT_WATCH_ENABLED", true),
+			WatchIntervalSeconds: getEnvInt("SNAPSHOT_WATCH_INTERVAL_SECONDS", 60),
 		},
 
 		Files: FilesConfig{

@@ -89,6 +89,11 @@ func run(cfg *config.Config, log *zap.Logger) error {
 		return fmt.Errorf("migrations: %w", err)
 	}
 
+	// Если бот упал между rename при горячей замене — приводим файлы в порядок...
+	if err := database.RecoverSnapshot(log, cfg.Database.SnapshotPath); err != nil {
+		return fmt.Errorf("snapshot recovery: %w", err)
+	}
+
 	db, err := database.Open(log, cfg.Database.SnapshotPath, cfg.Database.StoragePath)
 	if err != nil {
 		return fmt.Errorf("database: %w", err)
@@ -178,6 +183,39 @@ func run(cfg *config.Config, log *zap.Logger) error {
 		log.Warn("не удалось синхронизировать новости", zap.Error(err))
 	}
 
+	var watcher *database.SnapshotWatcher
+	if cfg.Database.WatchEnabled {
+		watcher = database.NewSnapshotWatcher(
+			db.Snapshot,
+			repository.NewMeta(db.Storage),
+			log,
+			database.WatchConfig{
+				Path:     cfg.Database.SnapshotPath,
+				Interval: time.Duration(cfg.Database.WatchIntervalSeconds) * time.Second,
+				MaxAge:   time.Duration(cfg.Database.SnapshotMaxAgeHours) * time.Hour,
+			},
+			func(ctx context.Context) (database.SwapStats, error) {
+				if err := identityIdx.Reload(ctx); err != nil {
+					return database.SwapStats{}, fmt.Errorf("reload индекса: %w", err)
+				}
+				stats := database.SwapStats{
+					Students: identityIdx.Len(),
+					Groups:   len(identityIdx.Groups()),
+				}
+				res, err := svc.SyncNewsDetailed(ctx)
+				stats.NewsAdded = res.Added
+				stats.NewsRemoved = res.Removed
+				if err != nil {
+					return stats, fmt.Errorf("синхронизация новостей: %w", err)
+				}
+				return stats, nil
+			},
+		)
+		watcher.Start(ctx)
+	} else {
+		log.Info("snapshot watcher: отключён (SNAPSHOT_WATCH_ENABLED=false)")
+	}
+
 	var bk *backup.Backuper
 	if cfg.Backup.Enabled {
 		bk = backup.New(db.Storage, repository.NewMeta(db.Storage), log, backup.Config{
@@ -217,6 +255,15 @@ func run(cfg *config.Config, log *zap.Logger) error {
 			bk.Wait(shutdownCtx)
 		}()
 	}
+
+	if watcher != nil {
+		shutdownWG.Add(1)
+		go func() {
+			defer shutdownWG.Done()
+			watcher.Wait(shutdownCtx)
+		}()
+	}
+
 	shutdownWG.Wait()
 
 	httpClient.CloseIdleConnections()

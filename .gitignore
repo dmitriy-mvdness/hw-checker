@@ -1,6 +1,9 @@
 # --- Секреты и данные ---
 .env
 *.db
+*.db.new
+*.db.old
+*.db.new.broken*
 /data/
 /scripts/
 /bin/

@@ -470,12 +470,29 @@ func telegramLink(userID int64, username string) string {
 	return fmt.Sprintf("tg://user?id=%d", userID)
 }
 
+// NewsSyncResult — сколько тем добавлено и удалено за синхронизацию.
+// Нужно для лога горячей замены snapshot.
+type NewsSyncResult struct {
+	Added   int
+	Removed int
+}
+
 // SyncNews синхронизирует темы из snapshot.db с seen_themes в storage.db.
 func (s *Service) SyncNews(ctx context.Context) error {
+	_, err := s.SyncNewsDetailed(ctx)
+	return err
+}
+
+// SyncNewsDetailed — то же, что SyncNews, но со счётчиками применённых изменений.
+// Счётчик заполняется только после успешной записи в БД.
+func (s *Service) SyncNewsDetailed(ctx context.Context) (NewsSyncResult, error) {
+	var res NewsSyncResult
+
 	current, err := s.homework.ListAllHomeworkThemes(ctx)
 	if err != nil {
-		return err
+		return res, err
 	}
+
 	currentSet := make(map[string]bool, len(current))
 	for _, c := range current {
 		currentSet[c] = true
@@ -483,20 +500,18 @@ func (s *Service) SyncNews(ctx context.Context) error {
 
 	initialized, err := s.news.IsInitialized(ctx)
 	if err != nil {
-		return err
+		return res, err
 	}
-
-	// Первый запуск: запоминаем всё, что есть, но не пишем в news.
 	if !initialized {
 		if err := s.news.MarkSeen(ctx, current); err != nil {
-			return err
+			return res, err
 		}
-		return s.news.SetInitialized(ctx)
+		return res, s.news.SetInitialized(ctx)
 	}
 
 	seen, err := s.news.ListSeen(ctx)
 	if err != nil {
-		return err
+		return res, err
 	}
 
 	var added, removed []string
@@ -513,18 +528,22 @@ func (s *Service) SyncNews(ctx context.Context) error {
 
 	if len(added) > 0 {
 		if err := s.news.AddTopics(ctx, added); err != nil {
-			return err
+			return res, err
 		}
 		if err := s.news.MarkSeen(ctx, added); err != nil {
-			return err
+			return res, err
 		}
+		res.Added = len(added)
 	}
+
 	if len(removed) > 0 {
 		if err := s.news.RemoveTopics(ctx, removed); err != nil {
-			return err
+			return res, err
 		}
+		res.Removed = len(removed)
 	}
-	return nil
+
+	return res, nil
 }
 
 // News возвращает последние новости о новых темах, доступных студенту.

@@ -16,11 +16,11 @@ import (
 // Students читает студентов из snapshot.db. Методов записи здесь нет
 // намеренно: база открыта с mode=ro, а интерфейс не даёт её менять.
 type Students struct {
-	db *sql.DB
+	db Querier
 }
 
 // NewStudents создаёт репозиторий студентов.
-func NewStudents(db *sql.DB) *Students {
+func NewStudents(db Querier) *Students {
 	return &Students{db: db}
 }
 

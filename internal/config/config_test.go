@@ -16,6 +16,7 @@ func unsetAll(t *testing.T) {
 		"APP_ENV", "LOG_LEVEL", "LOG_ENABLED", "LOG_DIR",
 		"LOG_MAX_SIZE_MB", "LOG_MAX_FILES", "LOG_MAX_AGE_DAYS", "LOG_COMPRESS",
 		"SNAPSHOT_DB_PATH", "STORAGE_DB_PATH",
+		"SNAPSHOT_WATCH_ENABLED", "SNAPSHOT_WATCH_INTERVAL_SECONDS",
 		"UPLOADS_DIR", "MAX_FILE_SIZE_MB", "ALLOWED_FILE_EXTS",
 		"MAX_SUBMISSIONS_PER_THEME",
 		"SUPPORT_USERNAME", "SNAPSHOT_MAX_AGE_HOURS",
@@ -261,4 +262,29 @@ func TestValidate_BackupDirs(t *testing.T) {
 			assert.NoError(t, err)
 		})
 	}
+}
+
+func TestLoad_SnapshotWatchDefaults(t *testing.T) {
+	unsetAll(t)
+	cfg := Load()
+	assert.True(t, cfg.Database.WatchEnabled)
+	assert.Equal(t, 60, cfg.Database.WatchIntervalSeconds)
+}
+
+func TestLoad_SnapshotWatchFromEnv(t *testing.T) {
+	unsetAll(t)
+	t.Setenv("SNAPSHOT_WATCH_ENABLED", "false")
+	t.Setenv("SNAPSHOT_WATCH_INTERVAL_SECONDS", "120")
+	cfg := Load()
+	assert.False(t, cfg.Database.WatchEnabled)
+	assert.Equal(t, 120, cfg.Database.WatchIntervalSeconds)
+}
+
+func TestLoad_SnapshotWatchGarbage(t *testing.T) {
+	unsetAll(t)
+	t.Setenv("SNAPSHOT_WATCH_ENABLED", "maybe")
+	t.Setenv("SNAPSHOT_WATCH_INTERVAL_SECONDS", "abc")
+	cfg := Load()
+	assert.True(t, cfg.Database.WatchEnabled)
+	assert.Equal(t, 60, cfg.Database.WatchIntervalSeconds)
 }

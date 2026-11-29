@@ -131,7 +131,7 @@ func (h *Handler) cbUserRequestCode(
 	// начинаем (иначе юзер застрянет на шаге без вариантов).
 	if len(h.svc.GroupsForSelection()) == 0 {
 		h.log.Error("индекс групп пуст, анкета невозможна", zap.Int64("user_id", userID))
-		text := "😕 <b>Сервис временно недоступен</b>\n\nПопробуй ещё раз чуть позже или напиши в поддержку."
+		text := "😕 <b>Сервис временно недоступен</b>\n\nПопробуй ещё раз чуть позже."
 		return h.editMessage(ctx, b, chatID, messageID, text,
 			keyboard.AddBackButton(keyboard.Empty(), "auth_menu"), parseMode)
 	}

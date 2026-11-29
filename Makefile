@@ -141,9 +141,9 @@ lint:
 	@echo Linting...
 	@golangci-lint run
 
-lint-fix:
-	@echo Linting and fixing...
-	@golangci-lint run --fix
+lint-fix: fix
+	@echo Linting after fix...
+	@golangci-lint run
 
 # --- Полный CI-чек -----------------------------------------------------------
 ci: tidy fmt lint check test

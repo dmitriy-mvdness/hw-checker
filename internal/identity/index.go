@@ -2,7 +2,6 @@ package identity
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"regexp"
 	"sort"
@@ -36,15 +35,17 @@ type indexData struct {
 }
 
 type Index struct {
-	db   *sql.DB
+	db   Querier
 	log  *zap.Logger
 	data atomic.Pointer[indexData]
 }
 
-func Load(db *sql.DB, log *zap.Logger) (*Index, error) {
+func Load(db Querier, log *zap.Logger) (*Index, error) {
 	idx := &Index{db: db, log: log}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
+
 	if err := idx.Reload(ctx); err != nil {
 		return nil, err
 	}

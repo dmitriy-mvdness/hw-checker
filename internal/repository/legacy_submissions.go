@@ -3,7 +3,6 @@ package repository
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"strings"
 )
@@ -11,11 +10,11 @@ import (
 // LegacySubmissions читает homework из snapshot.db — журнал сдач
 // старого бота. Нужен только на чтение: интерфейс не даёт менять.
 type LegacySubmissions struct {
-	db *sql.DB
+	db Querier
 }
 
 // NewLegacySubmissions создаёт репозиторий исторических сдач.
-func NewLegacySubmissions(db *sql.DB) *LegacySubmissions {
+func NewLegacySubmissions(db Querier) *LegacySubmissions {
 	return &LegacySubmissions{db: db}
 }
 

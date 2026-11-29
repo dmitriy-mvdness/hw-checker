@@ -15,11 +15,11 @@ import (
 
 // Homework читает предметы и темы из snapshot.db для экранов сдачи ДЗ.
 type Homework struct {
-	db *sql.DB
+	db Querier
 }
 
 // NewHomework создаёт репозиторий домашних заданий.
-func NewHomework(db *sql.DB) *Homework {
+func NewHomework(db Querier) *Homework {
 	return &Homework{db: db}
 }
 

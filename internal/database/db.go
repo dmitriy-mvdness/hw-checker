@@ -18,8 +18,8 @@ import (
 
 // DB объединяет две независимые базы.
 type DB struct {
-	Snapshot *sql.DB // только чтение, выгрузка из 1С
-	Storage  *sql.DB // чтение и запись, данные бота
+	Snapshot *SnapshotPool // только чтение, выгрузка из 1С; горячая подмена
+	Storage  *sql.DB       // чтение и запись, данные бота
 }
 
 // Open открывает обе базы и логирует возраст snapshot.
@@ -54,10 +54,19 @@ func (d *DB) Close() error {
 	return errors.Join(d.Snapshot.Close(), d.Storage.Close())
 }
 
-// openSnapshot открывает snapshot.db строго read-only. Файл создаёт не
-// бот, а выгрузка из 1С, поэтому если файла нет — это ошибка, а не
-// повод создать пустую базу.
-func openSnapshot(path string) (*sql.DB, error) {
+// openSnapshot открывает snapshot.db строго read-only и оборачивает пул.
+func openSnapshot(path string) (*SnapshotPool, error) {
+	db, err := openSnapshotDB(path)
+	if err != nil {
+		return nil, err
+	}
+	return newSnapshotPool(path, db), nil
+}
+
+// openSnapshotDB открывает боевой файл read-only. Используется и при старте,
+// и при горячей подмене: после Close() пула файл больше никем не держится,
+// что обязательно для rename на Windows.
+func openSnapshotDB(path string) (*sql.DB, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, fmt.Errorf("файл не найден (сделайте выгрузку из 1С): %w", err)
 	}
@@ -71,7 +80,6 @@ func openSnapshot(path string) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-
 	db.SetMaxOpenConns(4)
 	db.SetMaxIdleConns(2)
 
@@ -79,7 +87,6 @@ func openSnapshot(path string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, err
 	}
-
 	return db, nil
 }
 
@@ -101,7 +108,6 @@ func openStorage(path string) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-
 	db.SetMaxOpenConns(3)
 	db.SetMaxIdleConns(1)
 
@@ -109,21 +115,18 @@ func openStorage(path string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, err
 	}
-
 	return db, nil
 }
 
 // buildDSN собирает DSN для modernc.org/sqlite из пути и pragma-параметров.
 func buildDSN(path string, params ...string) string {
 	extra := strings.Join(params, "&")
-
 	if strings.HasPrefix(path, "file:") {
 		if strings.Contains(path, "?") {
 			return path + "&" + extra
 		}
 		return path + "?" + extra
 	}
-
 	return "file:" + escapeDSNPath(filepath.ToSlash(path)) + "?" + extra
 }
 
