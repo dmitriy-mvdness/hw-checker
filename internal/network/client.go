@@ -62,7 +62,7 @@ func NewHTTPClient(proxyURL string, log *zap.Logger) (*http.Client, error) {
 	}
 
 	return &http.Client{
-		Transport: NewRetryTransport(transport, log),
+		Transport: NewConnMonitor(NewRetryTransport(transport, log), log),
 
 		// Общий таймаут на запрос, включая тело ответа. 300 секунд
 		// (5 минут) — с запасом на 20 МБ при медленном соединении
