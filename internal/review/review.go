@@ -148,8 +148,7 @@ func runSet(args []string, out io.Writer) error {
 				return fmt.Errorf("сдача не найдена: код %q, тема %q, попытка %d",
 					opts.code, opts.theme, opts.attempt)
 			}
-			return fmt.Errorf("сдача не найдена: код %q, тема %q (последняя попытка); "+
-				"если работа сдана только в старой системе, записи в базе нет", opts.code, opts.theme)
+			return fmt.Errorf("сдача не найдена: код %q, тема %q (последняя попытка)", opts.code, opts.theme)
 		}
 	}
 	if err != nil {

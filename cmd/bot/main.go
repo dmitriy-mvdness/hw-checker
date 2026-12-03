@@ -31,9 +31,7 @@ import (
 )
 
 const loginAttemptsPerMinute = 10
-
 const logSyncInterval = 1 * time.Minute
-
 const fatalErrorThreshold = 3
 
 // identityReloadInterval — как часто перезагружаем индекс студентов.
@@ -118,7 +116,7 @@ func run(cfg *config.Config, log *zap.Logger) error {
 		return fmt.Errorf("migrations: %w", err)
 	}
 
-	// Если бот упал между rename при горячей замене — приводим файлы в порядок...
+	// Если бот упал между rename при горячей замене — приводим файлы в порядок.
 	if err := database.RecoverSnapshot(log, cfg.Database.SnapshotPath); err != nil {
 		return fmt.Errorf("snapshot recovery: %w", err)
 	}
@@ -167,7 +165,6 @@ func run(cfg *config.Config, log *zap.Logger) error {
 	accounts := repository.NewAccounts(db.Storage)
 	students := repository.NewStudents(db.Snapshot)
 	homework := repository.NewHomework(db.Snapshot)
-	legacy := repository.NewLegacySubmissions(db.Snapshot)
 	submissions := repository.NewSubmissions(db.Storage)
 	news := repository.NewNews(db.Storage)
 
@@ -181,7 +178,7 @@ func run(cfg *config.Config, log *zap.Logger) error {
 	defer loginLimiter.Close()
 
 	svc := service.New(
-		accounts, students, homework, legacy, submissions, news, files,
+		accounts, students, homework, submissions, news, files,
 		identityIdx, loginLimiter, log,
 		service.ServiceConfig{
 			MaxSubmissions: cfg.Files.MaxSubmissionsPerTheme,
@@ -285,7 +282,6 @@ func run(cfg *config.Config, log *zap.Logger) error {
 			bk.Wait(shutdownCtx)
 		}()
 	}
-
 	if watcher != nil {
 		shutdownWG.Add(1)
 		go func() {
@@ -293,7 +289,6 @@ func run(cfg *config.Config, log *zap.Logger) error {
 			watcher.Wait(shutdownCtx)
 		}()
 	}
-
 	shutdownWG.Wait()
 
 	httpClient.CloseIdleConnections()

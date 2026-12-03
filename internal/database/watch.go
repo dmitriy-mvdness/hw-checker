@@ -85,6 +85,7 @@ type SnapshotWatcher struct {
 	pending *fileStamp
 }
 
+// NewSnapshotWatcher создаёт watcher, подставляя дефолтный интервал и debounce.
 func NewSnapshotWatcher(
 	pool *SnapshotPool,
 	meta MetaStore,
@@ -258,9 +259,6 @@ func (w *SnapshotWatcher) swap(ctx context.Context, stamp fileStamp) error {
 			zap.Error(err),
 		)
 		return fmt.Errorf("проверка выгрузки: %w", err)
-	}
-	if !info.HasLegacy {
-		w.log.Warn("snapshot watcher: в выгрузке нет таблицы homework — исторические сдачи не подтянутся")
 	}
 
 	// Фаза B: подмена под гейтом. Остановка бота не прерывает её на середине.

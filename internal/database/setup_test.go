@@ -17,43 +17,40 @@ import (
 )
 
 const testSnapshotSchema = `
-CREATE TABLE students (
-	code          INTEGER PRIMARY KEY,
-	name          TEXT    NOT NULL,
-	personal_code TEXT    NOT NULL UNIQUE,
-	group_code    INTEGER
+CREATE TABLE streams (
+	code INTEGER PRIMARY KEY,
+	name TEXT    NOT NULL
 );
 CREATE TABLE "groups" (
 	code        INTEGER PRIMARY KEY,
 	name        TEXT    NOT NULL,
-	stream_code INTEGER
-);
-CREATE TABLE streams (
-	code INTEGER PRIMARY KEY,
-	name TEXT    NOT NULL
+	stream_code INTEGER NOT NULL REFERENCES streams(code)
 );
 CREATE TABLE subjects (
 	code INTEGER PRIMARY KEY,
 	name TEXT    NOT NULL
 );
 CREATE TABLE stream_subjects (
-	stream_code  INTEGER NOT NULL,
-	subject_code INTEGER NOT NULL,
+	stream_code  INTEGER NOT NULL REFERENCES streams(code),
+	subject_code INTEGER NOT NULL REFERENCES subjects(code),
 	PRIMARY KEY (stream_code, subject_code)
+) WITHOUT ROWID;
+CREATE TABLE students (
+	code          INTEGER PRIMARY KEY,
+	personal_code TEXT    NOT NULL UNIQUE,
+	name          TEXT    NOT NULL,
+	group_code    INTEGER NOT NULL REFERENCES "groups"(code)
 );
 CREATE TABLE themes (
 	code         TEXT    PRIMARY KEY,
 	name         TEXT    NOT NULL,
-	subject_code INTEGER NOT NULL,
-	has_homework INTEGER NOT NULL DEFAULT 0
+	subject_code INTEGER NOT NULL REFERENCES subjects(code),
+	has_homework INTEGER NOT NULL DEFAULT 0 CHECK (has_homework IN (0, 1))
 );
-CREATE TABLE homework (
-	id            INTEGER PRIMARY KEY AUTOINCREMENT,
-	personal_code TEXT,
-	subject_code  INTEGER,
-	theme_code    TEXT,
-	filename      TEXT
-);
+CREATE INDEX idx_groups_stream  ON "groups"(stream_code);
+CREATE INDEX idx_students_group ON students(group_code);
+CREATE INDEX idx_themes_subject ON themes(subject_code);
+CREATE INDEX idx_ss_subject     ON stream_subjects(subject_code);
 `
 
 func newDebugLogger() (*zap.Logger, *observer.ObservedLogs) {
@@ -61,8 +58,6 @@ func newDebugLogger() (*zap.Logger, *observer.ObservedLogs) {
 	return zap.New(core), logs
 }
 
-// writeSnapshotDB создаёт валидный файл выгрузки и закрывает его:
-// на Windows незакрытый handle заблокировал бы rename.
 func writeSnapshotDB(t *testing.T, path string, students int) {
 	t.Helper()
 
@@ -75,14 +70,19 @@ func writeSnapshotDB(t *testing.T, path string, students int) {
 
 	_, err = db.Exec(testSnapshotSchema)
 	require.NoError(t, err)
+
 	_, err = db.Exec(`INSERT INTO streams (code, name) VALUES (1, 'Поток 2023')`)
 	require.NoError(t, err)
+
 	_, err = db.Exec(`INSERT INTO "groups" (code, name, stream_code) VALUES (10, 'ПИ-21', 1)`)
 	require.NoError(t, err)
+
 	_, err = db.Exec(`INSERT INTO subjects (code, name) VALUES (100, 'Математика')`)
 	require.NoError(t, err)
+
 	_, err = db.Exec(`INSERT INTO stream_subjects (stream_code, subject_code) VALUES (1, 100)`)
 	require.NoError(t, err)
+
 	_, err = db.Exec(`INSERT INTO themes (code, name, subject_code, has_homework) VALUES ('T-1', 'Тема 1', 100, 1)`)
 	require.NoError(t, err)
 
@@ -92,18 +92,22 @@ func writeSnapshotDB(t *testing.T, path string, students int) {
 			int64(i), fmt.Sprintf("Иванов%d Дмитрий", i), fmt.Sprintf("CODE-%d", i))
 		require.NoError(t, err)
 	}
+
 	require.NoError(t, db.Close())
 }
 
 func execOnFile(t *testing.T, path string, statements ...string) {
 	t.Helper()
+
 	db, err := sql.Open("sqlite", BuildDSN(path, "_pragma=busy_timeout(5000)"))
 	require.NoError(t, err)
 	db.SetMaxOpenConns(1)
+
 	for _, s := range statements {
 		_, err := db.Exec(s)
 		require.NoError(t, err)
 	}
+
 	require.NoError(t, db.Close())
 }
 
@@ -128,6 +132,7 @@ func fileCount(t *testing.T, path string) int {
 	db, err := openSnapshotDB(path)
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
+
 	var n int
 	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM students`).Scan(&n))
 	return n
@@ -185,6 +190,7 @@ type watcherFixture struct {
 
 func newWatcherFixture(t *testing.T) *watcherFixture {
 	t.Helper()
+
 	live := filepath.Join(t.TempDir(), "snapshot.db")
 	writeSnapshotDB(t, live, 1)
 

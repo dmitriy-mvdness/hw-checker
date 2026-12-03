@@ -275,21 +275,21 @@ func TestRun_NeitherDue(t *testing.T) {
 
 func TestCleanupAccepted_DeletesBackedUpFiles(t *testing.T) {
 	b, _, uploads, now := newTestBackuper(t)
-
-	// Создаём файлы в рабочей папке
 	accepted := writeUpload(t, uploads, filepath.Join("homework", "G", "T-1", "accepted.pdf"), "old", *now)
 	rejected := writeUpload(t, uploads, filepath.Join("homework", "G", "T-2", "rejected.pdf"), "old", *now)
 
-	// Вносим записи в БД
+	old := now.Add(-10 * 24 * time.Hour).UTC().Format("2006-01-02 15:04:05")
+
 	_, err := b.db.Exec(`
 		INSERT INTO submissions (student_code, theme_code, attempt, file_path, original_name, review_status, created_at)
-		VALUES (42, 'T-1', 1, 'homework/G/T-1/accepted.pdf', 'accepted.pdf', 3, datetime('now', '-10 days'))
-	`)
+		VALUES (42, 'T-1', 1, 'homework/G/T-1/accepted.pdf', 'accepted.pdf', 3, ?)
+	`, old)
 	require.NoError(t, err)
+
 	_, err = b.db.Exec(`
 		INSERT INTO submissions (student_code, theme_code, attempt, file_path, original_name, review_status, created_at)
-		VALUES (43, 'T-2', 1, 'homework/G/T-2/rejected.pdf', 'rejected.pdf', 2, datetime('now', '-10 days'))
-	`)
+		VALUES (43, 'T-2', 1, 'homework/G/T-2/rejected.pdf', 'rejected.pdf', 2, ?)
+	`, old)
 	require.NoError(t, err)
 
 	require.NoError(t, b.Run(context.Background()))
@@ -297,18 +297,19 @@ func TestCleanupAccepted_DeletesBackedUpFiles(t *testing.T) {
 	assert.NoFileExists(t, accepted, "принятая работа должна быть удалена из рабочей папки")
 	assert.FileExists(t, filepath.Join(b.uploadsDir(), "homework", "G", "T-1", "accepted.pdf"),
 		"копия принятой работы должна остаться в бэкапе")
-
 	assert.FileExists(t, rejected, "непринятая работа не должна удаляться")
 }
 
 func TestCleanupAccepted_SkipsRecent(t *testing.T) {
 	b, _, uploads, now := newTestBackuper(t)
-
 	recent := writeUpload(t, uploads, filepath.Join("homework", "G", "T-1", "recent.pdf"), "new", *now)
+
+	fresh := now.UTC().Format("2006-01-02 15:04:05")
+
 	_, err := b.db.Exec(`
 		INSERT INTO submissions (student_code, theme_code, attempt, file_path, original_name, review_status, created_at)
-		VALUES (42, 'T-1', 1, 'homework/G/T-1/recent.pdf', 'recent.pdf', 3, datetime('now'))
-	`)
+		VALUES (42, 'T-1', 1, 'homework/G/T-1/recent.pdf', 'recent.pdf', 3, ?)
+	`, fresh)
 	require.NoError(t, err)
 
 	require.NoError(t, b.Run(context.Background()))

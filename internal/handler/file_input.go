@@ -383,7 +383,7 @@ func (h *Handler) showSubmitSuccess(
 	sess session.Session,
 	sub domain.Submission,
 ) {
-	tail := "Есть что сдать ещё? Жми «Сдать ещё» 👇"
+	tail := "Есть что сдать ещё? Жми на кнопку ниже 👇"
 	kb := keyboard.Empty()
 
 	if sub.Attempt >= h.svc.MaxSubmissions() {

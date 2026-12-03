@@ -144,9 +144,6 @@ func (h *Handler) themeScreenText(theme domain.Theme, count, max int, warning st
 	switch theme.Status {
 	case domain.ReviewAccepted:
 		text += "✅ <b>Принято</b>\n\n"
-		if count == 0 {
-			text += "Работа сдана ранее и уже принята. Попытки здесь не тратились.\n\n"
-		}
 	case domain.ReviewRejected:
 		text += "🔴 <b>Не годится — пересдай</b>\n\n"
 	case domain.ReviewSubmitted:

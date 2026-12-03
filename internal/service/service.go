@@ -46,23 +46,20 @@ type VerificationResult struct {
 
 // Service связывает репозитории, файловое хранилище и конфиг.
 type Service struct {
-	accounts    AccountRepository
-	students    StudentRepository
-	homework    HomeworkRepository
-	legacy      LegacySubmissionRepository
-	submissions SubmissionRepository
-	news        NewsRepository
-	files       FileStorage
-	identity    IdentityIndex
-
+	accounts     AccountRepository
+	students     StudentRepository
+	homework     HomeworkRepository
+	submissions  SubmissionRepository
+	news         NewsRepository
+	files        FileStorage
+	identity     IdentityIndex
 	loginLimiter LoginLimiter
 
 	log *zap.Logger
 
 	maxSubmissions int
 	maxFileSize    int64
-
-	allowedExts map[string]bool
+	allowedExts    map[string]bool
 }
 
 // New собирает сервис и нормализует список разрешённых расширений.
@@ -70,7 +67,6 @@ func New(
 	accounts AccountRepository,
 	students StudentRepository,
 	homework HomeworkRepository,
-	legacy LegacySubmissionRepository,
 	submissions SubmissionRepository,
 	news NewsRepository,
 	files FileStorage,
@@ -83,11 +79,11 @@ func New(
 	for _, e := range cfg.AllowedExts {
 		exts[strings.ToLower(strings.TrimPrefix(e, "."))] = true
 	}
+
 	return &Service{
 		accounts:       accounts,
 		students:       students,
 		homework:       homework,
-		legacy:         legacy,
 		submissions:    submissions,
 		news:           news,
 		files:          files,
@@ -161,7 +157,7 @@ func (s *Service) SubmitHomework(
 		return domain.Submission{}, domain.ErrFileTooLarge
 	}
 
-	status, err := s.themeStatus(ctx, userID, student, themeCode)
+	status, err := s.themeStatus(ctx, student, themeCode)
 	if err != nil {
 		return domain.Submission{}, err
 	}
@@ -178,6 +174,7 @@ func (s *Service) SubmitHomework(
 	}
 
 	attempt := count + 1
+
 	relPath, err := s.files.SaveHomework(student, theme, attempt, originalName, data)
 	if err != nil {
 		return domain.Submission{}, err
@@ -191,6 +188,7 @@ func (s *Service) SubmitHomework(
 		OriginalName: originalName,
 		ReviewStatus: domain.ReviewSubmitted,
 	}
+
 	id, err := s.submissions.Create(ctx, sub)
 	if err != nil {
 		if rerr := s.files.Remove(relPath); rerr != nil {
@@ -203,6 +201,7 @@ func (s *Service) SubmitHomework(
 		}
 		return domain.Submission{}, err
 	}
+
 	sub.ID = id
 	return sub, nil
 }
@@ -235,7 +234,6 @@ func (s *Service) Login(ctx context.Context, userID int64, code string) (domain.
 	}
 
 	s.loginLimiter.Reset(userID)
-
 	return student, nil
 }
 
@@ -265,11 +263,9 @@ func (s *Service) Logout(ctx context.Context, userID int64) error {
 	return s.accounts.DeleteByTelegramID(ctx, userID)
 }
 
-// themeStatus — текущий статус темы: вердикт по последней своей попытке,
-// либо accepted для legacy-сдачи, если своих сдач нет.
+// themeStatus возвращает статус темы по последней сдаче студента.
 func (s *Service) themeStatus(
 	ctx context.Context,
-	userID int64,
 	student domain.Student,
 	themeCode string,
 ) (domain.ReviewStatus, error) {
@@ -277,44 +273,7 @@ func (s *Service) themeStatus(
 	if err != nil {
 		return domain.ReviewNone, err
 	}
-	s.mergeLegacyAccepted(ctx, userID, student.PersonalCode, statuses, []string{themeCode})
 	return statuses[themeCode], nil
-}
-
-// mergeLegacyAccepted проставляет accepted темам, сданным в старой системе.
-// Legacy спрашивается только про темы без своих сдач (ReviewNone):
-// если свои сдачи есть, вердикт по последней попытке важнее legacy.
-// Ошибка legacy — Warn, операцию не роняем (как и на экранах).
-func (s *Service) mergeLegacyAccepted(
-	ctx context.Context,
-	userID int64,
-	personalCode string,
-	statuses map[string]domain.ReviewStatus,
-	themeCodes []string,
-) {
-	if s.legacy == nil || len(themeCodes) == 0 {
-		return
-	}
-	var missing []string
-	for _, code := range themeCodes {
-		if statuses[code] == domain.ReviewNone {
-			missing = append(missing, code)
-		}
-	}
-	if len(missing) == 0 {
-		return
-	}
-	legacy, err := s.legacy.SubmittedThemeCodes(ctx, personalCode, missing)
-	if err != nil {
-		s.log.Warn("не удалось прочитать исторические сдачи",
-			zap.Int64("user_id", userID),
-			zap.Error(err),
-		)
-		return
-	}
-	for code := range legacy {
-		statuses[code] = domain.ReviewAccepted
-	}
 }
 
 // Subjects возвращает предметы студента.
@@ -326,12 +285,13 @@ func (s *Service) Subjects(ctx context.Context, userID int64) ([]domain.Subject,
 	return s.homework.ListSubjects(ctx, student.Code)
 }
 
-// Themes возвращает темы предмета.
+// Themes возвращает темы предмета с их статусами.
 func (s *Service) Themes(ctx context.Context, userID int64, subjectCode int64) ([]domain.Theme, error) {
 	student, err := s.CurrentStudent(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
+
 	themes, err := s.homework.ListThemes(ctx, student.Code, subjectCode)
 	if err != nil {
 		return nil, err
@@ -339,45 +299,51 @@ func (s *Service) Themes(ctx context.Context, userID int64, subjectCode int64) (
 	if len(themes) == 0 {
 		return themes, nil
 	}
+
 	codes := make([]string, len(themes))
 	for i, t := range themes {
 		codes[i] = t.Code
 	}
+
 	statuses, err := s.submissions.LatestStatusByThemeCodes(ctx, student.Code, codes)
 	if err != nil {
 		return nil, err
 	}
-	s.mergeLegacyAccepted(ctx, userID, student.PersonalCode, statuses, codes)
+
 	for i := range themes {
 		themes[i].Status = statuses[themes[i].Code]
 	}
 	return themes, nil
 }
 
-// Theme возвращает одну тему.
+// Theme возвращает одну тему с её статусом.
 func (s *Service) Theme(ctx context.Context, userID int64, themeCode string) (domain.Theme, error) {
 	student, err := s.CurrentStudent(ctx, userID)
 	if err != nil {
 		return domain.Theme{}, err
 	}
+
 	theme, err := s.homework.GetTheme(ctx, student.Code, themeCode)
 	if err != nil {
 		return domain.Theme{}, err
 	}
-	status, err := s.themeStatus(ctx, userID, student, theme.Code)
+
+	status, err := s.themeStatus(ctx, student, theme.Code)
 	if err != nil {
 		return domain.Theme{}, err
 	}
 	theme.Status = status
+
 	return theme, nil
 }
 
-// SubmissionSummaries возвращает все темы студента.
+// SubmissionSummaries возвращает сводку по всем темам студента.
 func (s *Service) SubmissionSummaries(ctx context.Context, userID int64) ([]domain.SubmissionSummary, error) {
 	student, err := s.CurrentStudent(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
+
 	themes, err := s.homework.ListAllThemesByStudent(ctx, student.Code)
 	if err != nil {
 		return nil, err
@@ -385,19 +351,21 @@ func (s *Service) SubmissionSummaries(ctx context.Context, userID int64) ([]doma
 	if len(themes) == 0 {
 		return nil, nil
 	}
+
 	codes := make([]string, len(themes))
 	for i, t := range themes {
 		codes[i] = t.Code
 	}
+
 	attempts, err := s.submissions.AttemptsByThemeCodes(ctx, student.Code, codes)
 	if err != nil {
 		return nil, err
 	}
+
 	statuses, err := s.submissions.LatestStatusByThemeCodes(ctx, student.Code, codes)
 	if err != nil {
 		return nil, err
 	}
-	s.mergeLegacyAccepted(ctx, userID, student.PersonalCode, statuses, codes)
 
 	result := make([]domain.SubmissionSummary, 0, len(themes))
 	for _, t := range themes {
@@ -413,7 +381,7 @@ func (s *Service) SubmissionSummaries(ctx context.Context, userID int64) ([]doma
 	return result, nil
 }
 
-// SubmitSupportText сохраняет текстовое обращение.
+// SubmitSupportText сохраняет текстовое обращение в поддержку.
 func (s *Service) SubmitSupportText(
 	ctx context.Context,
 	userID int64,
@@ -458,6 +426,7 @@ func (s *Service) buildSupportRequest(
 		req.GroupName = student.GroupName
 		req.StreamName = student.StreamName
 	}
+
 	return req
 }
 
@@ -502,6 +471,7 @@ func (s *Service) SyncNewsDetailed(ctx context.Context) (NewsSyncResult, error) 
 	if err != nil {
 		return res, err
 	}
+
 	if !initialized {
 		if err := s.news.MarkSeen(ctx, current); err != nil {
 			return res, err
@@ -565,6 +535,7 @@ func (s *Service) News(ctx context.Context, userID int64) ([]domain.NewsEntry, e
 	if err != nil {
 		return nil, err
 	}
+
 	themeByCode := make(map[string]domain.Theme, len(themes))
 	for _, t := range themes {
 		themeByCode[t.Code] = t
@@ -586,11 +557,11 @@ func (s *Service) News(ctx context.Context, userID int64) ([]domain.NewsEntry, e
 			break
 		}
 	}
+
 	return result, nil
 }
 
-// LoginRequestExists сообщает, есть ли у пользователя активная заявка
-// на код (TTL 30 дней).
+// LoginRequestExists сообщает, есть ли у пользователя активная заявка на код.
 func (s *Service) LoginRequestExists(userID int64) (bool, error) {
 	return s.files.LoginRequestExists(userID)
 }
@@ -606,15 +577,14 @@ func (s *Service) StreamForGroup(group string) string {
 	return s.identity.StreamForGroup(group)
 }
 
-// Тип DuplicateInfo для удобной работы с SubmitVerificationRequest
+// DuplicateInfo — данные уже авторизованного студента, совпавшего с заявкой.
 type DuplicateInfo struct {
 	PersonalCode string
 	StudentName  string
 }
 
 // SubmitVerificationRequest сверяет введённые данные с индексом,
-// собирает .txt и сохраняет заявку. Всегда сохраняет (даже score=1) —
-// препод сам решает, кому отвечать.
+// собирает .txt и сохраняет заявку.
 func (s *Service) SubmitVerificationRequest(
 	ctx context.Context,
 	userID int64,
@@ -623,7 +593,6 @@ func (s *Service) SubmitVerificationRequest(
 	match := s.identity.Find(data.FirstName, data.LastName, data.Group)
 	stream := s.identity.StreamForGroup(data.Group)
 
-	// Проверяем дубль: если score=3 и хотя бы один совпавший уже авторизован
 	var duplicateInfo *DuplicateInfo
 	if match.Score == 3 {
 		for _, st := range match.Exact {
@@ -639,12 +608,10 @@ func (s *Service) SubmitVerificationRequest(
 				continue
 			}
 			if exists {
-				// Ищем telegram_id этого аккаунта для отчёта
 				duplicateInfo = &DuplicateInfo{
 					PersonalCode: st.PersonalCode,
 					StudentName:  st.FullName,
 				}
-				// Пробуем найти telegram_id — это опционально для отчёта
 				break
 			}
 		}
@@ -652,15 +619,18 @@ func (s *Service) SubmitVerificationRequest(
 
 	content := buildVerificationText(userID, data, match, stream, time.Now(), duplicateInfo)
 	duplicate := duplicateInfo != nil
+
 	if _, err := s.files.SaveLoginRequest(userID, match.Score, duplicate, content); err != nil {
 		return VerificationResult{}, err
 	}
+
 	s.log.Info("заявка на код сохранена",
 		zap.Int64("user_id", userID),
 		zap.Int("score", match.Score),
 		zap.Bool("duplicate", duplicate),
 		zap.String("group", data.Group),
 	)
+
 	return VerificationResult{Score: match.Score, Stream: stream, Match: match}, nil
 }
 
@@ -710,8 +680,8 @@ func buildVerificationText(
 		b.WriteString(stream)
 		b.WriteString("\n")
 	}
-	b.WriteString("\n")
 
+	b.WriteString("\n")
 	b.WriteString("Результат проверки:\n")
 	switch match.Score {
 	case 3:
@@ -757,8 +727,8 @@ func buildVerificationText(
 		fmt.Fprintf(&b, "  В группе %s нет студентов с именем «%s» или фамилией «%s»\n",
 			data.Group, data.FirstName, data.LastName)
 	}
-	b.WriteString("\n")
 
+	b.WriteString("\n")
 	b.WriteString("Telegram:\n")
 	if data.TgName != "" {
 		b.WriteString("  Имя: ")

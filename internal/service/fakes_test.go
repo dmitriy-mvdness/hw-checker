@@ -9,19 +9,6 @@ import (
 	"github.com/dmitriy-mvdness/hw-checker/internal/identity"
 )
 
-// Фейки репозиториев и файлового хранилища для тестов сервиса.
-//
-// Каждый фейк построен по одной схеме: поля-fn для переопределения
-// поведения (если nil — дефолт) и поля-журналы для проверки вызовов.
-// Это позволяет тесту задать ровно то поведение, которое нужно,
-// и не тащить за собой mock-фреймворк.
-//
-// Все фейки потокобезопасны (sync.Mutex внутри), хотя большинство
-// тестов однопоточные — на случай, если позже понадобится параллельный
-// тест.
-
-// --- AccountRepository --------------------------------------------------
-
 type fakeAccounts struct {
 	mu sync.Mutex
 
@@ -30,7 +17,6 @@ type fakeAccounts struct {
 	createFn       func(ctx context.Context, id int64, code string) error
 	deleteFn       func(ctx context.Context, id int64) error
 
-	// Журналы вызовов.
 	created    []createAccountCall
 	deletedIDs []int64
 }
@@ -69,8 +55,6 @@ func (f *fakeAccounts) DeleteByTelegramID(ctx context.Context, id int64) error {
 	return nil
 }
 
-// --- StudentRepository --------------------------------------------------
-
 type fakeStudents struct {
 	getFn func(ctx context.Context, code string) (domain.Student, error)
 }
@@ -81,8 +65,6 @@ func (f *fakeStudents) GetByPersonalCode(ctx context.Context, code string) (doma
 	}
 	return domain.Student{}, domain.ErrNotFound
 }
-
-// --- HomeworkRepository -------------------------------------------------
 
 type fakeHomework struct {
 	listSubjectsFn          func(ctx context.Context, studentCode int64) ([]domain.Subject, error)
@@ -127,42 +109,6 @@ func (f *fakeHomework) ListAllHomeworkThemes(ctx context.Context) ([]string, err
 	return nil, nil
 }
 
-// --- LegacySubmissionRepository ----------------------------------------
-
-// fakeLegacy — фейк чтения historical-сдач из homework старого бота.
-// По умолчанию возвращает пустую map: исторических сдач нет.
-// Тесты, которым нужны сдачи, переопределяют submittedThemeCodesFn.
-type fakeLegacy struct {
-	mu sync.Mutex
-
-	submittedThemeCodesFn func(ctx context.Context, personalCode string, themeCodes []string) (map[string]bool, error)
-
-	// Журнал вызовов — чтобы тесты могли проверить, что legacy спросили
-	// с правильным personal_code и правильными темами.
-	calls []legacyCall
-}
-
-type legacyCall struct {
-	PersonalCode string
-	ThemeCodes   []string
-}
-
-func (f *fakeLegacy) SubmittedThemeCodes(ctx context.Context, personalCode string, themeCodes []string) (map[string]bool, error) {
-	f.mu.Lock()
-	// Копируем слайс: вызывающий может его мутировать после вызова.
-	codes := make([]string, len(themeCodes))
-	copy(codes, themeCodes)
-	f.calls = append(f.calls, legacyCall{PersonalCode: personalCode, ThemeCodes: codes})
-	f.mu.Unlock()
-
-	if f.submittedThemeCodesFn != nil {
-		return f.submittedThemeCodesFn(ctx, personalCode, themeCodes)
-	}
-	return map[string]bool{}, nil
-}
-
-// --- SubmissionRepository -----------------------------------------------
-
 type fakeSubmissions struct {
 	mu sync.Mutex
 
@@ -185,6 +131,7 @@ func (f *fakeSubmissions) Create(ctx context.Context, sub domain.Submission) (in
 	f.mu.Lock()
 	f.createdSubs = append(f.createdSubs, sub)
 	f.mu.Unlock()
+
 	if f.createFn != nil {
 		return f.createFn(ctx, sub)
 	}
@@ -205,8 +152,6 @@ func (f *fakeSubmissions) AttemptsByThemeCodes(ctx context.Context, studentCode 
 	return map[string]int{}, nil
 }
 
-// --- NewsRepository -----------------------------------------------------
-
 type fakeNews struct {
 	mu sync.Mutex
 
@@ -218,7 +163,6 @@ type fakeNews struct {
 	isInitializedFn  func(ctx context.Context) (bool, error)
 	setInitializedFn func(ctx context.Context) error
 
-	// Журналы.
 	markedSeen    [][]string
 	addedTopics   [][]string
 	removedTopics [][]string
@@ -290,8 +234,6 @@ func (f *fakeNews) SetInitialized(ctx context.Context) error {
 	return nil
 }
 
-// --- FileStorage --------------------------------------------------------
-
 type fakeFiles struct {
 	mu sync.Mutex
 
@@ -303,7 +245,6 @@ type fakeFiles struct {
 	saveSupportTextFn    func(req domain.SupportRequest) (string, error)
 	saveSupportFileFn    func(req domain.SupportRequest, originalName string, data []byte) (string, error)
 
-	// Журналы.
 	removedPaths    []string
 	removedLoginIDs []int64
 }
@@ -365,11 +306,6 @@ func (f *fakeFiles) SaveSupportFile(req domain.SupportRequest, originalName stri
 	return "support/bug/info.txt", nil
 }
 
-// --- IdentityIndex ------------------------------------------------------
-
-// fakeIdentity — фейк in-memory индекса студентов.
-// По умолчанию: пустой Find (Score=1), пустые Groups, пустой поток.
-// Тесты переопределяют нужное через *.xxxFn.
 type fakeIdentity struct {
 	mu sync.Mutex
 
@@ -377,8 +313,6 @@ type fakeIdentity struct {
 	groupsFn         func() []string
 	streamForGroupFn func(group string) string
 
-	// Журнал вызовов Find — чтобы тесты могли проверить, что
-	// сервис передал нормализованные данные.
 	findCalls []identityCall
 }
 
@@ -415,15 +349,12 @@ func (f *fakeIdentity) StreamForGroup(group string) string {
 
 func (f *fakeIdentity) Len() int { return 0 }
 
-// --- LoginLimiter -------------------------------------------------------
-
 type fakeLoginLimiter struct {
 	mu sync.Mutex
 
 	allowFn      func(userID int64) bool
 	retryAfterFn func(userID int64) time.Duration
 
-	// Журналы.
 	allowed  []int64
 	resetIDs []int64
 }
@@ -452,15 +383,10 @@ func (f *fakeLoginLimiter) Reset(userID int64) {
 	f.mu.Unlock()
 }
 
-// --- Хелпер сборки сервиса ---------------------------------------------
-
-// fakeBundle держит все фейки, чтобы тесты могли дотянуться
-// до любого из них одной переменной.
 type fakeBundle struct {
 	accounts    *fakeAccounts
 	students    *fakeStudents
 	homework    *fakeHomework
-	legacy      *fakeLegacy
 	submissions *fakeSubmissions
 	news        *fakeNews
 	files       *fakeFiles
@@ -468,15 +394,11 @@ type fakeBundle struct {
 	limiter     *fakeLoginLimiter
 }
 
-// newTestService собирает Service со всеми фейками и zap.NewNop().
-// Все фейки работают по дефолтам (пустые/ErrNotFound) — тест
-// переопределяет только нужное через *.xxxFn = func(...).
 func newTestService(cfg ServiceConfig) (*Service, *fakeBundle) {
 	b := &fakeBundle{
 		accounts:    &fakeAccounts{},
 		students:    &fakeStudents{},
 		homework:    &fakeHomework{},
-		legacy:      &fakeLegacy{},
 		submissions: &fakeSubmissions{},
 		news:        &fakeNews{},
 		files:       &fakeFiles{},
@@ -488,7 +410,6 @@ func newTestService(cfg ServiceConfig) (*Service, *fakeBundle) {
 		b.accounts,
 		b.students,
 		b.homework,
-		b.legacy,
 		b.submissions,
 		b.news,
 		b.files,

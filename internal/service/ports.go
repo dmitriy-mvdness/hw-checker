@@ -33,11 +33,6 @@ type HomeworkRepository interface {
 	ListAllHomeworkThemes(ctx context.Context) ([]string, error)
 }
 
-// LegacySubmissionRepository — исторические сдачи из старого бота.
-type LegacySubmissionRepository interface {
-	SubmittedThemeCodes(ctx context.Context, personalCode string, themeCodes []string) (map[string]bool, error)
-}
-
 // SubmissionRepository — сдачи из storage.db.
 type SubmissionRepository interface {
 	CountByTheme(ctx context.Context, studentCode int64, themeCode string) (int, error)

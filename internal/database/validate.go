@@ -10,15 +10,13 @@ import (
 
 // SnapshotInfo — что удалось узнать о файле выгрузки при проверке.
 type SnapshotInfo struct {
-	Students  int64 // строк в students
-	Groups    int64 // строк в groups
-	Linked    int64 // студентов с существующей группой — то, что попадёт в индекс
-	Size      int64
-	HasLegacy bool // есть таблица homework (исторические сдачи)
+	Students int64 // строк в students
+	Groups   int64 // строк в groups
+	Linked   int64 // студентов с существующей группой — то, что попадёт в индекс
+	Size     int64
 }
 
-// Обязательные таблицы выгрузки. homework сюда не входит: без неё бот работает,
-// просто не подтягивает исторические сдачи.
+// Обязательные таблицы выгрузки
 var snapshotRequiredTables = []string{
 	"students", "groups", "streams", "subjects", "stream_subjects", "themes",
 }
@@ -84,7 +82,6 @@ func validateSnapshotFile(ctx context.Context, path string) (SnapshotInfo, error
 	if len(missing) > 0 {
 		return info, fmt.Errorf("нет таблиц: %s", strings.Join(missing, ", "))
 	}
-	info.HasLegacy = tables["homework"]
 
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM students`).Scan(&info.Students); err != nil {
 		return info, fmt.Errorf("count students: %w", err)
@@ -106,7 +103,54 @@ func validateSnapshotFile(ctx context.Context, path string) (SnapshotInfo, error
 		return info, fmt.Errorf("ни один студент не привязан к существующей группе")
 	}
 
+	if err := checkSnapshotForeignKeys(ctx, db); err != nil {
+		return info, err
+	}
+
 	return info, nil
+}
+
+// checkSnapshotForeignKeys ищет ссылки на несуществующие строки.
+// PRAGMA foreign_key_check работает независимо от foreign_keys,
+// поэтому ловит сирот даже в базе, открытой только на чтение.
+func checkSnapshotForeignKeys(ctx context.Context, db *sql.DB) error {
+	rows, err := db.QueryContext(ctx, `PRAGMA foreign_key_check`)
+	if err != nil {
+		return fmt.Errorf("foreign_key_check: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var problems []string
+	total := 0
+	for rows.Next() {
+		var table, parent string
+		var rowid sql.NullInt64 // WITHOUT ROWID таблицы отдают NULL
+		var fkid int
+		if err := rows.Scan(&table, &rowid, &parent, &fkid); err != nil {
+			return fmt.Errorf("scan foreign_key_check: %w", err)
+		}
+		total++
+		if len(problems) < 5 {
+			if rowid.Valid {
+				problems = append(problems,
+					fmt.Sprintf("%s(rowid=%d) → %s", table, rowid.Int64, parent))
+			} else {
+				problems = append(problems, fmt.Sprintf("%s → %s", table, parent))
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate foreign_key_check: %w", err)
+	}
+	if total == 0 {
+		return nil
+	}
+
+	msg := strings.Join(problems, "; ")
+	if total > len(problems) {
+		msg += fmt.Sprintf(" (и ещё %d)", total-len(problems))
+	}
+	return fmt.Errorf("битые связи в выгрузке: %s", msg)
 }
 
 func snapshotTables(ctx context.Context, db *sql.DB) (map[string]bool, error) {
