@@ -20,6 +20,7 @@ import (
 	"github.com/dmitriy-mvdness/hw-checker/internal/database"
 	"github.com/dmitriy-mvdness/hw-checker/internal/handler"
 	"github.com/dmitriy-mvdness/hw-checker/internal/identity"
+	"github.com/dmitriy-mvdness/hw-checker/internal/lifecycle"
 	"github.com/dmitriy-mvdness/hw-checker/internal/logger"
 	"github.com/dmitriy-mvdness/hw-checker/internal/network"
 	"github.com/dmitriy-mvdness/hw-checker/internal/ratelimit"
@@ -48,6 +49,15 @@ func main() {
 		return
 	}
 
+	if len(os.Args) > 1 && os.Args[1] == "stop" {
+		if err := lifecycle.RequestStop(lifecycle.DefaultStopFilePath); err != nil {
+			fmt.Fprintln(os.Stderr, "stop:", err)
+			os.Exit(1)
+		}
+		fmt.Println("запрос остановки отправлен: бот корректно завершится в течение минуты")
+		return
+	}
+
 	cfg := config.Load()
 	if err := cfg.Validate(); err != nil {
 		fmt.Fprintln(os.Stderr, "config:", err)
@@ -59,6 +69,8 @@ func main() {
 		fmt.Fprintln(os.Stderr, "logger:", err)
 		os.Exit(1)
 	}
+
+	lifecycle.ClearStale(lifecycle.DefaultStopFilePath)
 
 	err = run(cfg, log)
 	if err != nil {
@@ -76,6 +88,9 @@ func main() {
 func run(cfg *config.Config, log *zap.Logger) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+
+	stopWatcher := lifecycle.NewStopWatcher(log, lifecycle.DefaultStopFilePath, cancel)
+	go stopWatcher.Start(ctx)
 
 	// Защита от двойного запуска: второй экземпляр не сможет работать
 	// с теми же данными. Замок снимается сам при выходе процесса.

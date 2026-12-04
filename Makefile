@@ -39,6 +39,7 @@ TEST_PKGS = \
 	./internal/service/... \
 	./internal/session/... \
 	./internal/storage/... \
+	./internal/lifecycle/... \
 	./internal/utils/...
 
 
