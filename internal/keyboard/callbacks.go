@@ -29,10 +29,11 @@ const (
 
 // Префиксные callback-данные.
 const (
-	PrefixSubject = "subject:"
-	PrefixTheme   = "theme:"
-	PrefixSupport = "support:"
-	PrefixResume  = "resume:"
+	PrefixSubject   = "subject:"
+	PrefixTheme     = "theme:"
+	PrefixSupport   = "support:"
+	PrefixResume    = "resume:"
+	PrefixMySubPage = "mysub_page:"
 
 	// Reg-флоу.
 	PrefixRegGroupPick = "reg_group_pick:"
@@ -70,4 +71,9 @@ func CallbackRegGroupPick(name string) string {
 // CallbackRegGroupPage — callback-данные страницы групп.
 func CallbackRegGroupPage(page int) string {
 	return PrefixRegGroupPage + strconv.Itoa(page)
+}
+
+// CallbackMySubPage — callback_data страницы экрана «Мои сдачи».
+func CallbackMySubPage(page int) string {
+	return PrefixMySubPage + strconv.Itoa(page)
 }

@@ -82,10 +82,9 @@ func New(svc *service.Service, states *session.States, log *zap.Logger, httpClie
 		{keyboard.PrefixTheme, h.cbTheme},
 		{keyboard.PrefixSupport, h.cbSupportReason},
 		{keyboard.PrefixResume, h.cbTheme},
-
-		// Reg-флоу.
 		{keyboard.PrefixRegGroupPick, h.cbRegGroupPick},
 		{keyboard.PrefixRegGroupPage, h.cbRegGroupPage},
+		{keyboard.PrefixMySubPage, h.cbMySubmissionsPage},
 	}
 
 	return h

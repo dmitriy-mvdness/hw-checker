@@ -59,7 +59,7 @@ func (h *Handler) cbNews(
 			if currentDate != "" {
 				sb.WriteString("\n" + divider + "\n\n")
 			}
-			fmt.Fprintf(&sb, "📅 <b>%s</b>\n\n", date)
+			fmt.Fprintf(&sb, "📅 <b>%s +новые темы</b>\n\n", date)
 			currentDate = date
 			currentSubject = ""
 		}

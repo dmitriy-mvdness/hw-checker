@@ -185,7 +185,7 @@ func (h *Handler) cbLogoutConfirm(
 	text := fmt.Sprintf(
 		"🚪 <b>Выход</b>\n\n"+
 			"Ты точно хочешь выйти из аккаунта '<b>%s</b>'?\n\n"+
-			"<i>Чтобы войти снова, понадобится персональный код.</i>",
+			"<i><b>Чтобы войти снова, понадобится персональный код!</b></i>",
 		html.EscapeString(student.Name),
 	)
 
@@ -212,7 +212,7 @@ func (h *Handler) cbLogout(
 		return fmt.Errorf("logout: %w", err)
 	}
 
-	text := "👋 <b>Ты успешно вышел из аккаунта</b>\n\nВойди снова или запроси код 👇"
+	text := "👋 <b>Выход выполнен</b>\n\nИспользуй кнопки ниже, чтобы вернуться 👇"
 
 	return h.editMessage(ctx, b, chatID, messageID, text, keyboard.AuthKeyboard(), models.ParseModeHTML)
 }

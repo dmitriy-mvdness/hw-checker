@@ -31,6 +31,7 @@ TEST_PKGS = \
 	./internal/backup/... \
 	./internal/config/... \
 	./internal/database/... \
+	./internal/handler/... \
 	./internal/identity/... \
 	./internal/network/... \
 	./internal/ratelimit/... \

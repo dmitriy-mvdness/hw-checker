@@ -175,13 +175,13 @@ func (h *Handler) themeScreenText(theme domain.Theme, count, max int, warning st
 	)
 
 	if theme.Status == domain.ReviewAccepted {
-		text += "🔒 <b>Тема закрыта.</b> Пересдача недоступна. Если нужно что-то исправить — напиши в поддержку."
+		text += "🔒 <b>Тема закрыта.</b>\n\nПересдача недоступна. Если нужно что-то исправить — напиши в поддержку."
 		return text
 	}
 	// Лимит попыток исчерпан — вместо «пришли файл» объясняем, что делать.
 	// Файл здесь приниматься не будет, поэтому не обещаем его ждать.
 	if max > 0 && count >= max {
-		text += "🚫 <b>Лимит попыток исчерпан.</b>\n"
+		text += "🚫 <b>Лимит попыток исчерпан.</b>\n\n"
 		return text
 	}
 	text += "<b>Пришли файл следующим сообщением.</b>"
@@ -201,6 +201,31 @@ func (h *Handler) cbMySubmissions(
 	userID, chatID int64,
 	messageID int,
 ) error {
+	return h.renderMySubmissions(ctx, b, userID, chatID, messageID, 0)
+}
+
+func (h *Handler) cbMySubmissionsPage(
+	ctx context.Context,
+	b *bot.Bot,
+	userID, chatID int64,
+	messageID int,
+	arg string,
+) error {
+	page := 0
+	if p, err := strconv.Atoi(arg); err == nil {
+		page = p
+	}
+	return h.renderMySubmissions(ctx, b, userID, chatID, messageID, page)
+}
+
+// renderMySubmissions показывает страницу «Моих сдач», разбивая список
+// на страницы по бюджету символов.
+func (h *Handler) renderMySubmissions(
+	ctx context.Context,
+	b *bot.Bot,
+	userID, chatID int64,
+	messageID, page int,
+) error {
 	summaries, err := h.svc.SubmissionSummaries(ctx, userID)
 	if errors.Is(err, domain.ErrNotFound) {
 		return h.editMessage(ctx, b, chatID, messageID, notLoggedText, keyboard.AuthKeyboard(), models.ParseModeHTML)
@@ -210,42 +235,37 @@ func (h *Handler) cbMySubmissions(
 	}
 	if len(summaries) == 0 {
 		text := "📊 <b>Мои сдачи</b>\n\nПока нет предметов с домашними заданиями."
-		markup := keyboard.AddBackButton(keyboard.Empty(), "main_menu")
+		markup := keyboard.AddBackButton(keyboard.Empty(), keyboard.CbMainMenu)
 		return h.editMessage(ctx, b, chatID, messageID, text, markup, models.ParseModeHTML)
 	}
-	var sb strings.Builder
-	sb.WriteString("📊 <b>Мои сдачи</b>\n\n")
-	sb.WriteString("⚪ не сдано ✦ 🟡 на проверке ✦ 🔴 пересдать ✦ 🟢 принято\n\n")
-	const indent = "\u00A0\u00A0\u00A0"
-	var currentSubject int64 = -1
-	total := 0
+	total := len(summaries)
 	accepted := 0
 	for _, s := range summaries {
-		total++
 		if s.Status == domain.ReviewAccepted {
 			accepted++
 		}
-		if s.SubjectCode != currentSubject {
-			if currentSubject != -1 {
-				sb.WriteString("\n")
-			}
-			fmt.Fprintf(&sb, "📘 <b>%s:</b>\n", html.EscapeString(utils.CleanSubjectName(s.SubjectName)))
-			currentSubject = s.SubjectCode
-		}
-		fmt.Fprintf(&sb, "%s%s %s\n",
-			indent,
-			keyboard.StatusIcon(s.Status),
-			html.EscapeString(utils.CapitalizeAfterThemePrefix(s.ThemeName)))
 	}
-	// Прогресс — только принятые (🟢, включая legacy): «реально закрыто».
-	if accepted == total {
-		sb.WriteString("\n🎉 <b>Всё принято!</b>\n")
-		sb.WriteString(html.EscapeString(pickKindWord(fullProgressKindWords)))
-	} else {
-		fmt.Fprintf(&sb, "\n📈 <b>Принято:</b> %d из %d", accepted, total)
+	header := "📊 <b>Мои сдачи</b>\n\n"
+	legend := "<b>Статусы:</b>\n" +
+		"⚪ — не сдано\n" +
+		"🟡 — на проверке\n" +
+		"🔴 — пересдать\n" +
+		"🟢 — принято\n\n"
+	footer := mySubmissionsFooter(accepted, total)
+	budget := mySubmissionsPageSize - runeLen(header) - runeLen(legend) - runeLen(footer)
+	if budget < 1 {
+		budget = 1
 	}
-	markup := keyboard.AddBackButton(keyboard.Empty(), "main_menu")
-	return h.editMessage(ctx, b, chatID, messageID, sb.String(), markup, models.ParseModeHTML)
+	pages := paginateMySubBlocks(buildMySubBlocks(summaries, budget), budget)
+	if page < 0 {
+		page = 0
+	}
+	if page >= len(pages) {
+		page = len(pages) - 1
+	}
+	text := assembleMySubPage(header, legend, footer, pages[page])
+	markup := keyboard.MySubmissionsNavKeyboard(page, len(pages))
+	return h.editMessage(ctx, b, chatID, messageID, text, markup, models.ParseModeHTML)
 }
 
 // cbCancelResume — реакция на «Отмена» после подсказки о продолжении

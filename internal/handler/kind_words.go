@@ -10,10 +10,7 @@ package handler
 
 import "math/rand/v2"
 
-// pickKindWord возвращает случайную фразу из пула Пустой пул — пустая
-// строка: вызывающий код не должен падать math/rand/v2 в глобальном
-// варианте безопасен для конкурентного использования и сеется сам,
-// никаких randSeed не нужно
+// pickKindWord возвращает случайную фразу из пула 
 func pickKindWord(words []string) string {
 	if len(words) == 0 {
 		return ""
