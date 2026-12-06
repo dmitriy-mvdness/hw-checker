@@ -2,8 +2,6 @@
 package keyboard
 
 import (
-	"fmt"
-
 	"github.com/go-telegram/bot/models"
 )
 
@@ -24,7 +22,6 @@ func RegCancelKeyboard() *models.InlineKeyboardMarkup {
 // page — 0-based.
 func RegGroupsKeyboard(groups []string, page int) *models.InlineKeyboardMarkup {
 	kb := Empty()
-
 	totalPages := (len(groups) + groupsPerPage - 1) / groupsPerPage
 	if totalPages == 0 {
 		totalPages = 1
@@ -35,45 +32,19 @@ func RegGroupsKeyboard(groups []string, page int) *models.InlineKeyboardMarkup {
 	if page >= totalPages {
 		page = totalPages - 1
 	}
-
 	start := page * groupsPerPage
 	end := start + groupsPerPage
 	if end > len(groups) {
 		end = len(groups)
 	}
-
 	for _, g := range groups[start:end] {
 		kb.InlineKeyboard = append(kb.InlineKeyboard, []models.InlineKeyboardButton{
 			{Text: g, CallbackData: CallbackRegGroupPick(g)},
 		})
 	}
-
-	if totalPages > 1 {
-		var navRow []models.InlineKeyboardButton
-		if page > 0 {
-			navRow = append(navRow, models.InlineKeyboardButton{
-				Text: "⬅️", CallbackData: CallbackRegGroupPage(page - 1),
-			})
-		} else {
-			navRow = append(navRow, models.InlineKeyboardButton{
-				Text: " ", CallbackData: CbIgnore,
-			})
-		}
-		navRow = append(navRow, models.InlineKeyboardButton{
-			Text: fmt.Sprintf("%d/%d", page+1, totalPages), CallbackData: CbIgnore,
-		})
-		if page < totalPages-1 {
-			navRow = append(navRow, models.InlineKeyboardButton{
-				Text: "➡️", CallbackData: CallbackRegGroupPage(page + 1),
-			})
-		} else {
-			navRow = append(navRow, models.InlineKeyboardButton{
-				Text: " ", CallbackData: CbIgnore,
-			})
-		}
-		kb.InlineKeyboard = append(kb.InlineKeyboard, navRow)
+	if row := NavRow(page, totalPages, CallbackRegGroupPage); row != nil {
+		kb.InlineKeyboard = append(kb.InlineKeyboard, row)
 	}
-
 	kb.InlineKeyboard = append(kb.InlineKeyboard, []models.InlineKeyboardButton{
 		{Text: "⬅️ Отмена", CallbackData: CbRegCancel},
 	})

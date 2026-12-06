@@ -33,6 +33,7 @@ TEST_PKGS = \
 	./internal/database/... \
 	./internal/handler/... \
 	./internal/identity/... \
+	./internal/keyboard/... \
 	./internal/network/... \
 	./internal/ratelimit/... \
 	./internal/repository/... \
