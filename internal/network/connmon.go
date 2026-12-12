@@ -19,9 +19,10 @@ const connFailThreshold = 2
 // любой полученный ответ (даже 4xx/5xx) означает, что сеть работает.
 // Горутин и таймеров не требует — состояние меняется по факту запросов.
 type ConnMonitor struct {
-	base http.RoundTripper
-	log  *zap.Logger
-	now  func() time.Time
+	base     http.RoundTripper
+	log      *zap.Logger
+	counters *NetworkCounters
+	now      func() time.Time
 
 	mu        sync.Mutex
 	down      bool
@@ -29,8 +30,13 @@ type ConnMonitor struct {
 	firstFail time.Time
 }
 
-func NewConnMonitor(base http.RoundTripper, log *zap.Logger) *ConnMonitor {
-	return &ConnMonitor{base: base, log: log, now: time.Now}
+// NewConnMonitor создаёт монитор соединения с Telegram.
+func NewConnMonitor(base http.RoundTripper, log *zap.Logger, counters ...*NetworkCounters) *ConnMonitor {
+	var c *NetworkCounters
+	if len(counters) > 0 {
+		c = counters[0]
+	}
+	return &ConnMonitor{base: base, log: log, counters: c, now: time.Now}
 }
 
 func (m *ConnMonitor) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -50,9 +56,11 @@ func (m *ConnMonitor) observe(err error) {
 	switch {
 	case err != nil:
 		if errors.Is(err, context.Canceled) {
-			// штатная остановка приложения, а не обрыв связи
 			m.mu.Unlock()
 			return
+		}
+		if m.counters != nil {
+			m.counters.NetworkErrors.Add(1)
 		}
 		if m.fails == 0 {
 			m.firstFail = m.now()

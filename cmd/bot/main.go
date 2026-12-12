@@ -28,6 +28,7 @@ import (
 	"github.com/dmitriy-mvdness/hw-checker/internal/review"
 	"github.com/dmitriy-mvdness/hw-checker/internal/service"
 	"github.com/dmitriy-mvdness/hw-checker/internal/session"
+	"github.com/dmitriy-mvdness/hw-checker/internal/status"
 	"github.com/dmitriy-mvdness/hw-checker/internal/storage"
 )
 
@@ -48,13 +49,20 @@ func main() {
 		}
 		return
 	}
-
 	if len(os.Args) > 1 && os.Args[1] == "stop" {
 		if err := lifecycle.RequestStop(lifecycle.DefaultStopFilePath); err != nil {
 			fmt.Fprintln(os.Stderr, "stop:", err)
 			os.Exit(1)
 		}
 		fmt.Println("запрос остановки отправлен: бот корректно завершится в течение минуты")
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "status" {
+		jsonOutput := len(os.Args) > 2 && os.Args[2] == "--json"
+		if err := status.Run(jsonOutput); err != nil {
+			fmt.Fprintln(os.Stderr, "status:", err)
+			os.Exit(1)
+		}
 		return
 	}
 
@@ -89,6 +97,8 @@ func run(cfg *config.Config, log *zap.Logger) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
+	startTime := time.Now()
+
 	stopWatcher := lifecycle.NewStopWatcher(log, lifecycle.DefaultStopFilePath, cancel)
 	go stopWatcher.Start(ctx)
 
@@ -117,7 +127,8 @@ func run(cfg *config.Config, log *zap.Logger) error {
 		}
 	}()
 
-	httpClient, err := network.NewHTTPClient(cfg.ProxyURL, log)
+	networkCounters := network.NewNetworkCounters()
+	httpClient, err := network.NewHTTPClient(cfg.ProxyURL, log, networkCounters)
 	if err != nil {
 		return fmt.Errorf("http client: %w", err)
 	}
@@ -135,7 +146,6 @@ func run(cfg *config.Config, log *zap.Logger) error {
 	if err := database.RecoverSnapshot(log, cfg.Database.SnapshotPath); err != nil {
 		return fmt.Errorf("snapshot recovery: %w", err)
 	}
-
 	db, err := database.Open(log, cfg.Database.SnapshotPath, cfg.Database.StoragePath)
 	if err != nil {
 		return fmt.Errorf("database: %w", err)
@@ -182,13 +192,8 @@ func run(cfg *config.Config, log *zap.Logger) error {
 	homework := repository.NewHomework(db.Snapshot)
 	submissions := repository.NewSubmissions(db.Storage)
 	news := repository.NewNews(db.Storage)
-
 	files := storage.NewFiles(cfg.Files.HomeworkDir)
-
-	// Состояния входа (в памяти): кто сейчас вводит код.
 	authStates := session.NewStates()
-
-	// Лимитер попыток входа: in-memory, 10 попыток в минуту на юзера.
 	loginLimiter := ratelimit.New(loginAttemptsPerMinute)
 	defer loginLimiter.Close()
 
@@ -201,10 +206,15 @@ func run(cfg *config.Config, log *zap.Logger) error {
 			AllowedExts:    cfg.Files.AllowedExts,
 		},
 	)
+
+	statusPath := status.StatusFilePath(cfg.Database.StoragePath)
+	go status.WriteLoop(ctx, statusPath, svc.Counters(), networkCounters, startTime)
+
 	h := handler.New(svc, authStates, log, httpClient, cfg)
 
 	// Таймаут 120с — для long-polling API-запросов бота (getUpdates до 50с).
 	fw := newFatalWatcher(log, cancel, fatalErrorThreshold)
+
 	b, err := bot.New(cfg.TelegramToken,
 		bot.WithHTTPClient(120*time.Second, httpClient),
 		bot.WithErrorsHandler(fw.wrap(logger.BotErrorsHandler(log))),
@@ -284,7 +294,6 @@ func run(cfg *config.Config, log *zap.Logger) error {
 	defer cancelShutdown()
 
 	var shutdownWG sync.WaitGroup
-
 	shutdownWG.Add(1)
 	go func() {
 		defer shutdownWG.Done()
@@ -307,7 +316,6 @@ func run(cfg *config.Config, log *zap.Logger) error {
 	shutdownWG.Wait()
 
 	httpClient.CloseIdleConnections()
-
 	log.Info("бот остановлен")
 
 	if ferr := fw.fatalError(); ferr != nil {

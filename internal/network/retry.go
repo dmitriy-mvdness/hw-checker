@@ -47,13 +47,18 @@ func skipRetryForFileDownload(req *http.Request) bool {
 
 // RetryTransport оборачивает RoundTripper и повторяет запрос при 429.
 type RetryTransport struct {
-	base http.RoundTripper
-	log  *zap.Logger
+	base     http.RoundTripper
+	log      *zap.Logger
+	counters *NetworkCounters
 }
 
 // NewRetryTransport создаёт обёртку над базовым транспортом.
-func NewRetryTransport(base http.RoundTripper, log *zap.Logger) *RetryTransport {
-	return &RetryTransport{base: base, log: log}
+func NewRetryTransport(base http.RoundTripper, log *zap.Logger, counters ...*NetworkCounters) *RetryTransport {
+	var c *NetworkCounters
+	if len(counters) > 0 {
+		c = counters[0]
+	}
+	return &RetryTransport{base: base, log: log, counters: c}
 }
 
 // RoundTrip выполняет запрос и при 429 повторяет его с паузой.
@@ -68,7 +73,6 @@ func (t *RetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 
 	// Тело запроса можно переслать только один раз, поэтому буферизуем.
-	// GetBody позволяет пересоздать body без ручного буфера.
 	var bodyBytes []byte
 	if req.Body != nil && req.GetBody == nil {
 		b, err := io.ReadAll(req.Body)
@@ -83,8 +87,6 @@ func (t *RetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	var lastResp *http.Response
 
 	for attempt := 1; attempt <= retryMaxAttempts; attempt++ {
-		// Пересоздаём body перед каждой попыткой, кроме первой —
-		// на первой body берём как есть.
 		if attempt > 1 {
 			if err := resetRequestBody(req, bodyBytes); err != nil {
 				return nil, err
@@ -93,14 +95,18 @@ func (t *RetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 		resp, err := t.base.RoundTrip(req)
 		if err != nil {
-			return nil, err // сетевые ошибки не ретраим — этим занимается библиотека
+			return nil, err
 		}
 
 		if resp.StatusCode != http.StatusTooManyRequests {
 			return resp, nil
 		}
 
+		if t.counters != nil {
+			t.counters.RateLimited.Add(1)
+		}
 		lastResp = resp
+
 		wait, hasWait := parseRetryAfter(resp)
 
 		// Не дождались — не ждём. Отдаём 429 наверх, вызывающий залогирует.
@@ -135,7 +141,6 @@ func (t *RetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, retryBodyLimit))
 		_ = resp.Body.Close()
 
-		// Ждём паузу или отмену контекста.
 		select {
 		case <-req.Context().Done():
 			return nil, req.Context().Err()
@@ -143,7 +148,6 @@ func (t *RetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 	}
 
-	// Сюда не должны попадать, но на всякий случай отдаём последний ответ.
 	return lastResp, nil
 }
 

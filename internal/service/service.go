@@ -55,7 +55,8 @@ type Service struct {
 	identity     IdentityIndex
 	loginLimiter LoginLimiter
 
-	log *zap.Logger
+	log      *zap.Logger
+	counters *Counters
 
 	maxSubmissions int
 	maxFileSize    int64
@@ -90,10 +91,16 @@ func New(
 		identity:       identityIdx,
 		loginLimiter:   loginLimiter,
 		log:            log,
+		counters:       NewCounters(),
 		maxSubmissions: cfg.MaxSubmissions,
 		maxFileSize:    cfg.MaxFileSize,
 		allowedExts:    exts,
 	}
+}
+
+// Counters возвращает счётчики сервиса для вычитывания из CLI-команд.
+func (s *Service) Counters() *Counters {
+	return s.counters
 }
 
 // MaxFileSize возвращает размер одного файла в байтах.
@@ -203,6 +210,7 @@ func (s *Service) SubmitHomework(
 	}
 
 	sub.ID = id
+	s.counters.Submissions.Add(1)
 	return sub, nil
 }
 
@@ -226,6 +234,7 @@ func (s *Service) Login(ctx context.Context, userID int64, code string) (domain.
 		return domain.Student{}, err
 	}
 
+	s.counters.Logins.Add(1)
 	if err := s.files.RemoveLoginRequest(userID); err != nil {
 		s.log.Debug("не удалось удалить заявку на код после входа",
 			zap.Int64("user_id", userID),
@@ -389,6 +398,9 @@ func (s *Service) SubmitSupportText(
 ) error {
 	req := s.buildSupportRequest(ctx, userID, reason, text, tgName, username)
 	_, err := s.files.SaveSupportText(req)
+	if err == nil {
+		s.counters.SupportRequests.Add(1)
+	}
 	return err
 }
 
@@ -402,6 +414,9 @@ func (s *Service) SubmitSupportFile(
 ) error {
 	req := s.buildSupportRequest(ctx, userID, reason, text, tgName, username)
 	_, err := s.files.SaveSupportFile(req, originalName, data)
+	if err == nil {
+		s.counters.SupportRequests.Add(1)
+	}
 	return err
 }
 

@@ -22,7 +22,8 @@ endif
 # -trimpath        убирает абсолютные пути из бинаря (воспроизводимость)
 # -buildvcs=false  не вшивает git-инфу (нет C:\Users\Name\... в бинаре)
 # -ldflags "-s -w" вырезает symbol table и DWARF (экономия ~30% размера)
-RELEASE_FLAGS := -trimpath -buildvcs=false -ldflags "-s -w"
+VERSION ?= dev
+RELEASE_FLAGS := -trimpath -buildvcs=false -ldflags "-s -w -X github.com/dmitriy-mvdness/hw-checker/internal/version.Version=$(VERSION)"
 
 # --- Пакеты с тестами ---------------------------------------------------
 # Явный список вместо ./... — чтобы в выводе не было [no test files].
@@ -40,6 +41,7 @@ TEST_PKGS = \
 	./internal/review/... \
 	./internal/service/... \
 	./internal/session/... \
+	./internal/status/... \
 	./internal/storage/... \
 	./internal/lifecycle/... \
 	./internal/utils/...
@@ -104,7 +106,11 @@ build-linux-arm64: check
 # --- Уборка и зависимости ----------------------------------------------
 clean:
 	@echo Cleaning...
-	@$(RMDIR)
+ifeq ($(OS),Windows_NT)
+	@if exist bin rmdir /s /q bin
+else
+	rm -rf bin
+endif
 
 tidy:
 	@echo Updating dependencies...
